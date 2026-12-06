@@ -18,6 +18,7 @@ import require$$5$1, { domainToASCII } from 'url';
 import require$$1$2 from 'tty';
 import http2 from 'http2';
 import zlib from 'zlib';
+import { randomUUID } from 'node:crypto';
 
 function getDefaultExportFromCjs (x) {
 	return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, 'default') ? x['default'] : x;
@@ -43260,7 +43261,7 @@ const isNumber = typeOfTest('number');
  *
  * @returns {boolean} True if value is an Object, otherwise false
  */
-const isObject$1 = (thing) => thing !== null && typeof thing === 'object';
+const isObject$2 = (thing) => thing !== null && typeof thing === 'object';
 
 /**
  * Determine if a value is a Boolean
@@ -43278,7 +43279,7 @@ const isBoolean = (thing) => thing === true || thing === false;
  * @returns {boolean} True if value is a plain Object, otherwise false
  */
 const isPlainObject$3 = (val) => {
-  if (!isObject$1(val)) {
+  if (!isObject$2(val)) {
     return false;
   }
 
@@ -43308,7 +43309,7 @@ const isPlainObject$3 = (val) => {
  */
 const isEmptyObject = (val) => {
   // Early return for non-objects or Buffers to prevent RangeError
-  if (!isObject$1(val) || isBuffer(val)) {
+  if (!isObject$2(val) || isBuffer(val)) {
     return false;
   }
 
@@ -43389,7 +43390,7 @@ const isSet = kindOfTest('Set');
  *
  * @returns {boolean} True if value is a Stream, otherwise false
  */
-const isStream = (val) => isObject$1(val) && isFunction$1(val.pipe);
+const isStream = (val) => isObject$2(val) && isFunction$1(val.pipe);
 
 /**
  * Determine if a value is a FormData
@@ -43978,7 +43979,7 @@ const toJSONObject = (obj) => {
   const visited = new WeakSet();
 
   const visit = (source) => {
-    if (isObject$1(source)) {
+    if (isObject$2(source)) {
       if (visited.has(source)) {
         return;
       }
@@ -44037,7 +44038,7 @@ const isAsyncFn = kindOfTest('AsyncFunction');
  */
 const isThenable = (thing) =>
   thing &&
-  (isObject$1(thing) || isFunction$1(thing)) &&
+  (isObject$2(thing) || isFunction$1(thing)) &&
   isFunction$1(thing.then) &&
   isFunction$1(thing.catch);
 
@@ -44115,7 +44116,7 @@ var utils$3 = {
   isString,
   isNumber,
   isBoolean,
-  isObject: isObject$1,
+  isObject: isObject$2,
   isPlainObject: isPlainObject$3,
   isEmptyObject,
   isReadableStream,
@@ -68057,12 +68058,240 @@ const {
   create,
 } = axios;
 
+// src/common/core/submit-idempotency.ts
+/**
+ * Idempotent submit contract shared with the API gateway.
+ *
+ * Every submit carries one `Idempotency-Key`, reused on every resend of that
+ * submit. A server that honours the key creates at most one run per key: a
+ * repeat returns the run the first request created (`idempotent_replay:
+ * true`), a repeat while the first is still running answers 409
+ * `IDEMPOTENCY_REQUEST_IN_PROGRESS` with `Retry-After`, and the same key with a
+ * different request answers 422 `IDEMPOTENCY_KEY_REUSED`.
+ *
+ * The CLI implements the same contract in its shared API client
+ * (`src/common/core/submit-idempotency.ts`); keep the two in step.
+ */
+const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+/** Request form field the server accepts as an alternative to the header. */
+const IDEMPOTENCY_KEY_FORM_FIELD = 'idempotency_key';
+/** Response field set on every submit response by a server that honours the key. */
+const IDEMPOTENT_REPLAY_RESPONSE_FIELD = 'idempotent_replay';
+/**
+ * Server error codes for a key that is held by another request with the
+ * same key. Resending with the same key is safe and is what the server asks
+ * for.
+ */
+const IDEMPOTENCY_RETRY_WITH_SAME_KEY_CODES = new Set(['IDEMPOTENCY_REQUEST_IN_PROGRESS', 'IDEMPOTENCY_ATTEMPT_SUPERSEDED']);
+/**
+ * Network error codes raised before any byte of the request is sent: the
+ * host name did not resolve, or the TCP connection was never established.
+ * Resending after one of these cannot create a second run, whatever the
+ * server supports.
+ *
+ * Deliberately excluded: ECONNRESET, EPIPE and ERR_NETWORK (the body may
+ * have been written), and ECONNABORTED/ETIMEDOUT (this client's own timeout,
+ * which can fire while the server is still creating the run).
+ */
+const PRE_SEND_NETWORK_ERROR_CODES = new Set([
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ENETUNREACH',
+    'EHOSTUNREACH'
+]);
+/** A new random key for one logical submission. */
+function createSubmitIdempotencyKey() {
+    return randomUUID();
+}
+function isObject$1(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function networkErrorCode(error) {
+    if (!isObject$1(error))
+        return undefined;
+    if (typeof error.code === 'string')
+        return error.code;
+    return isObject$1(error.cause) && typeof error.cause.code === 'string'
+        ? error.cause.code
+        : undefined;
+}
+/** True when the request provably never reached the server. */
+function isPreSendNetworkError(error) {
+    if (!axios.isAxiosError(error) || error.response)
+        return false;
+    const code = networkErrorCode(error);
+    return code !== undefined && PRE_SEND_NETWORK_ERROR_CODES.has(code);
+}
+/** The `detail.code` of a gateway error body, when it has one. */
+function submitErrorCode(error) {
+    if (!axios.isAxiosError(error))
+        return undefined;
+    const data = error.response?.data;
+    if (!isObject$1(data) || !isObject$1(data.detail))
+        return undefined;
+    return typeof data.detail.code === 'string' ? data.detail.code : undefined;
+}
+/**
+ * True for a 409 that asks the client to resend with the same key: another
+ * request with this key is still running, or a newer one took over.
+ */
+function isRetryWithSameKeyError(error) {
+    if (!axios.isAxiosError(error) || error.response?.status !== 409) {
+        return false;
+    }
+    const code = submitErrorCode(error);
+    return code !== undefined && IDEMPOTENCY_RETRY_WITH_SAME_KEY_CODES.has(code);
+}
+/** True when the error is one only a server that honours the key returns. */
+function isIdempotencyContractError(error) {
+    const code = submitErrorCode(error);
+    return code !== undefined && code.startsWith('IDEMPOTENCY_');
+}
+/**
+ * True when a failed submit may still have created a run: no response
+ * arrived although the request may have been sent (including this client's
+ * own timeout), the server answered 408 or 5xx, or it answered that another
+ * request with the same key is still running.
+ */
+function submitMayHaveCreatedRun(error) {
+    if (!axios.isAxiosError(error))
+        return false;
+    if (!error.response)
+        return !isPreSendNetworkError(error);
+    const status = error.response.status;
+    return status === 408 || status >= 500 || isRetryWithSameKeyError(error);
+}
+/**
+ * Parses an HTTP `Retry-After` value (delta-seconds or an HTTP date) into
+ * seconds from `now`. Undefined when the header is absent or malformed.
+ */
+function parseRetryAfterHeader(value, now = Date.now()) {
+    if (typeof value !== 'string')
+        return undefined;
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed))
+        return Number(trimmed);
+    // An HTTP date names its month and zone ("Thu, 03 Dec 2026 20:00:00 GMT").
+    // Requiring letters keeps values such as "-1" or "1.5", which Date.parse
+    // would read as years, from being taken for dates.
+    if (!/[A-Za-z]/.test(trimmed))
+        return undefined;
+    const date = Date.parse(trimmed);
+    if (Number.isNaN(date))
+        return undefined;
+    return Math.max(0, Math.ceil((date - now) / 1000));
+}
+/**
+ * Seconds to wait before resending, from the `Retry-After` header or the
+ * body's `error_detail.retry_after_seconds`. Undefined when the server gave
+ * neither.
+ */
+function retryAfterSeconds(error) {
+    if (!axios.isAxiosError(error) || !error.response)
+        return undefined;
+    const headers = error.response.headers;
+    const fromHeader = isObject$1(headers)
+        ? parseRetryAfterHeader(headers['retry-after'])
+        : undefined;
+    if (fromHeader !== undefined)
+        return fromHeader;
+    const data = error.response.data;
+    if (!isObject$1(data) || !isObject$1(data.detail))
+        return undefined;
+    const errorDetail = data.detail.error_detail;
+    if (isObject$1(errorDetail) &&
+        typeof errorDetail.retry_after_seconds === 'number' &&
+        Number.isFinite(errorDetail.retry_after_seconds) &&
+        errorDetail.retry_after_seconds >= 0) {
+        return errorDetail.retry_after_seconds;
+    }
+    return undefined;
+}
+function resolveRef(document, schema) {
+    if (!isObject$1(schema))
+        return undefined;
+    const ref = schema.$ref;
+    if (typeof ref !== 'string')
+        return schema;
+    if (!ref.startsWith('#/'))
+        return undefined;
+    let current = document;
+    for (const segment of ref.slice(2).split('/')) {
+        if (!isObject$1(current))
+            return undefined;
+        current = current[segment.replace(/~1/g, '/').replace(/~0/g, '~')];
+    }
+    return isObject$1(current) ? current : undefined;
+}
+function schemaDeclaresProperty(document, schema, property) {
+    const resolved = resolveRef(document, schema);
+    return isObject$1(resolved?.properties) && property in resolved.properties;
+}
+function mediaSchema(content, mediaType) {
+    if (!isObject$1(content))
+        return undefined;
+    const media = content[mediaType];
+    return isObject$1(media) ? media.schema : undefined;
+}
+/**
+ * True when the gateway's published OpenAPI document says its submit route
+ * honours an idempotency key: the request accepts `idempotency_key` and the
+ * response carries the `idempotent_replay` indicator. A server without both
+ * ignores the key, so a resend after the request reached it could create a
+ * second run.
+ */
+function openApiHonoursSubmitIdempotency(document, submitPath) {
+    if (!isObject$1(document) || !isObject$1(document.paths))
+        return false;
+    const route = document.paths[submitPath];
+    if (!isObject$1(route) || !isObject$1(route.post))
+        return false;
+    const post = route.post;
+    const formSchema = isObject$1(post.requestBody)
+        ? mediaSchema(post.requestBody.content, 'multipart/form-data')
+        : undefined;
+    const okResponse = isObject$1(post.responses)
+        ? (post.responses['200'] ?? post.responses['201'])
+        : undefined;
+    const responseSchema = isObject$1(okResponse)
+        ? mediaSchema(okResponse.content, 'application/json')
+        : undefined;
+    return (schemaDeclaresProperty(document, formSchema, IDEMPOTENCY_KEY_FORM_FIELD) &&
+        schemaDeclaresProperty(document, responseSchema, IDEMPOTENT_REPLAY_RESPONSE_FIELD));
+}
+const outcomeUnknownErrors = new WeakMap();
+/** Marks an error thrown for a submit whose outcome is unknown. */
+function markSubmitOutcomeUnknown(error, info) {
+    outcomeUnknownErrors.set(error, info);
+    return error;
+}
+/**
+ * The details recorded for a submit that may have created a run, or
+ * undefined when the submit definitely did not.
+ */
+function getSubmitOutcomeUnknownInfo(error) {
+    return isObject$1(error) ? outcomeUnknownErrors.get(error) : undefined;
+}
+
 // src/common/core/index.ts
 const API_TIMEOUT = 8 * 60 * 1000;
 const STATUS_TIMEOUT = 15 * 1000;
 const FINALIZE_TIMEOUT = 30 * 1000;
-const SUBMIT_RETRY_MAX_RETRIES = 4;
-const SUBMIT_RETRY_BASE_DELAY_MS = process.env.NODE_ENV === 'test' ? 10 : 2000;
+const DEFAULT_SUBMIT_RETRY_MAX_RETRIES = 4;
+const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = process.env.NODE_ENV === 'test' ? 10 : 2000;
+/**
+ * Longest wait honoured from a submit's `Retry-After` before resending with
+ * the same idempotency key.
+ */
+const DEFAULT_SUBMIT_RETRY_AFTER_MAX_MS = 60 * 1000;
+const RUN_LIFECYCLE_PATH_PREFIX = '/api-product';
+/** Path of the gateway's published OpenAPI document. */
+const API_CONTRACT_DOCUMENT_PATH = '/openapi.json';
+/**
+ * Retry rule for idempotent reads (status polling). A submit is not
+ * retried with this rule: see `AppSecAIRuntime.submitRun`.
+ */
 function isRetriableError(error) {
     if (!axios.isAxiosError(error))
         return false;
@@ -68085,6 +68314,15 @@ async function fetchWithRetry(fn, maxRetries = 3, baseDelayMs = 1000) {
         }
     }
     throw new Error('fetchWithRetry: unreachable');
+}
+function describeSubmitFailure(error) {
+    if (axios.isAxiosError(error)) {
+        if (error.response)
+            return `HTTP ${error.response.status}`;
+        if (error.code)
+            return error.code;
+    }
+    return error instanceof Error ? error.message : 'unknown error';
 }
 function buildSubmitFormData(inputFiles, payload) {
     const formData = new FormData();
@@ -68124,15 +68362,117 @@ class AppSecAIRuntime {
     apiUrl;
     getAuthToken;
     transport;
+    submitMaxRetries;
+    submitBaseDelayMs;
+    submitRetryAfterMaxMs;
+    /** Set once the gateway showed it honours submit idempotency keys. */
+    submitIdempotencyConfirmed = false;
     constructor(config) {
         this.apiUrl = config.apiUrl;
         this.getAuthToken = config.getAuthToken;
         this.transport = config.transport ?? axios;
+        this.submitMaxRetries =
+            config.submitRetry?.maxRetries ?? DEFAULT_SUBMIT_RETRY_MAX_RETRIES;
+        this.submitBaseDelayMs =
+            config.submitRetry?.baseDelayMs ?? DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS;
+        this.submitRetryAfterMaxMs =
+            config.submitRetry?.retryAfterMaxMs ?? DEFAULT_SUBMIT_RETRY_AFTER_MAX_MS;
     }
-    async submitRun(inputFiles, payload) {
+    /**
+     * Sends one logical submit with one idempotency key, resending it with the
+     * same key while that cannot create a second run:
+     * - the request never left the runner (connection refused, DNS failure);
+     * - the server asked for a resend with the same key (409 while another
+     *   request with the key is still running), after its `Retry-After`;
+     * - the request may have reached the server (5xx, 408, this client's
+     *   timeout, a reset) and the server honours the key, so a resend returns
+     *   the run it may already have created. A server that does not honour the
+     *   key is never resent such a request.
+     *
+     * The error thrown for a submit any of whose attempts may have created a
+     * run is marked; read it with `getSubmitOutcomeUnknownInfo`.
+     */
+    async submitRun(inputFiles, payload, options = {}) {
         const formData = buildSubmitFormData(inputFiles, payload);
-        const url = `${this.apiUrl}/api-product/submit`;
-        return fetchWithRetry(async () => this.transport.post(url, formData, await this.buildRequestConfig(API_TIMEOUT)), SUBMIT_RETRY_MAX_RETRIES, SUBMIT_RETRY_BASE_DELAY_MS);
+        const url = `${this.apiUrl}${RUN_LIFECYCLE_PATH_PREFIX}/submit`;
+        const idempotencyKey = options.idempotencyKey ?? createSubmitIdempotencyKey();
+        // Once any attempt may have reached the server, the submit's outcome
+        // stays unknown whatever a later attempt fails with: a resend that never
+        // left the runner, or a later rejection, says nothing about the run an
+        // earlier attempt may have created.
+        let mayHaveCreatedRun = false;
+        for (let attempt = 0;; attempt++) {
+            try {
+                const config = await this.buildRequestConfig(API_TIMEOUT);
+                return await this.transport.post(url, formData, {
+                    ...config,
+                    headers: {
+                        ...config.headers,
+                        [IDEMPOTENCY_KEY_HEADER]: idempotencyKey
+                    }
+                });
+            }
+            catch (error) {
+                if (isIdempotencyContractError(error)) {
+                    this.submitIdempotencyConfirmed = true;
+                }
+                if (submitMayHaveCreatedRun(error))
+                    mayHaveCreatedRun = true;
+                const delayMs = attempt < this.submitMaxRetries
+                    ? await this.submitResendDelayMs(error, attempt)
+                    : undefined;
+                if (delayMs === undefined) {
+                    if (mayHaveCreatedRun && typeof error === 'object' && error) {
+                        markSubmitOutcomeUnknown(error, {
+                            idempotencyKey,
+                            idempotencyKeyHonoured: this.submitIdempotencyConfirmed
+                        });
+                    }
+                    throw error;
+                }
+                coreExports.info(`Submit attempt ${attempt + 1}/${this.submitMaxRetries + 1} failed (${describeSubmitFailure(error)}); ` +
+                    `resending with the same idempotency key in ${delayMs}ms...`);
+                await new Promise((resolve) => setTimeout(resolve, delayMs));
+            }
+        }
+    }
+    /** Milliseconds to wait before resending a submit, or undefined to stop. */
+    async submitResendDelayMs(error, attempt) {
+        const backoffMs = this.submitBaseDelayMs * Math.pow(2, attempt);
+        if (isPreSendNetworkError(error))
+            return backoffMs;
+        if (isRetryWithSameKeyError(error)) {
+            const seconds = retryAfterSeconds(error);
+            return seconds === undefined
+                ? backoffMs
+                : Math.min(seconds * 1000, this.submitRetryAfterMaxMs);
+        }
+        if (!submitMayHaveCreatedRun(error))
+            return undefined;
+        return (await this.serverHonoursSubmitIdempotency()) ? backoffMs : undefined;
+    }
+    /**
+     * Whether the gateway honours submit idempotency keys, read from its
+     * published contract: the submit route accepts the key and its response
+     * carries the replay indicator. Unknown counts as no, so a submit that may
+     * have reached an older server is not resent. Only a confirmed answer is
+     * kept; a failed read is retried on the next ambiguous failure.
+     */
+    async serverHonoursSubmitIdempotency() {
+        if (this.submitIdempotencyConfirmed)
+            return true;
+        try {
+            const response = await this.transport.get(`${this.apiUrl}${API_CONTRACT_DOCUMENT_PATH}`, { timeout: STATUS_TIMEOUT });
+            this.submitIdempotencyConfirmed = openApiHonoursSubmitIdempotency(response.data, `${RUN_LIFECYCLE_PATH_PREFIX}/submit`);
+            if (!this.submitIdempotencyConfirmed) {
+                coreExports.debug('The API contract does not declare submit idempotency; a submit that may have reached the server is not resent.');
+            }
+        }
+        catch (error) {
+            coreExports.debug(`Could not read the API contract (${error instanceof Error ? error.message : String(error)}); ` +
+                'a submit that may have reached the server is not resent.');
+        }
+        return this.submitIdempotencyConfirmed;
     }
     async getStatus(runId, options = {}) {
         const url = options.organizationId
@@ -74701,9 +75041,12 @@ const QuotaInfoSchema = object({
  * Used to validate error responses and extract actionable information.
  */
 const StructuredErrorDetailSchema = object({
-    code: string().optional(),
-    description: string().optional(),
-    organization_id: string().optional(),
+    // Nullable: the gateway's submit errors carry its submit response model as
+    // `detail`, which serializes unset optional fields (code, description,
+    // organization_id, run_id, ...) as null.
+    code: string().nullish(),
+    description: string().nullish(),
+    organization_id: string().nullish(),
     assignment_id: string().optional(),
     expires_at: string().optional(),
     period_start: string().optional(),
@@ -74802,9 +75145,19 @@ const RunResponseSchema = object({
     description: string().nullish(),
     steps: StepListSchema,
     run_id: string().nullable(),
-    organization_id: string().optional(),
+    /**
+     * Null when the submit created no run, for example when the gateway skips
+     * a submit triggered by the AppSecAI bot (`run_id` is null too).
+     */
+    organization_id: string().nullish(),
     summary: RunSummarySchema.nullable().optional(),
-    context_updated: ContextUpdatedSchema.optional()
+    context_updated: ContextUpdatedSchema.optional(),
+    /**
+     * True when the request repeated an Idempotency-Key whose run already
+     * existed: run_id is that run and nothing new was created. Absent from
+     * servers that do not honour the key.
+     */
+    idempotent_replay: boolean().optional()
 });
 const SolverResultSchema = object({
     count: number(),
@@ -82385,6 +82738,18 @@ function buildSubmitPayloadOptions(mode) {
         allowMissingRepoAccess: getAllowMissingRepoAccess()
     };
 }
+/**
+ * The warning for a submit that failed after it may have reached the server,
+ * so a run may already exist.
+ */
+function submitOutcomeUnknownNotice(info) {
+    const resendNote = info.idempotencyKeyHonoured
+        ? 'The Action resent it with the same idempotency key, so at most one run exists for this submit.'
+        : 'The server did not confirm that it deduplicates repeated submits, so the Action did not resend it, to avoid creating a duplicate run.';
+    return ('The submit request may have reached the server before it failed, so a run may already exist. ' +
+        `${resendNote} Check the AppSecAI dashboard for a run of this commit before re-running this job ` +
+        `(idempotency key: ${info.idempotencyKey}).`);
+}
 async function submitRun(file, fileName) {
     const mode = getMode();
     coreExports.info(`Processing mode: ${mode}`);
@@ -82409,8 +82774,12 @@ async function submitRun(file, fileName) {
     coreExports.debug('Calling submit API: POST /api-product/submit');
     const prefixLabel = `[${LogLabels.RUN_SUBMIT}]`;
     coreExports.info(`${prefixLabel} Submitting ${inputFiles.length} analysis result file${inputFiles.length === 1 ? '' : 's'} for processing: ${inputFiles.map((inputFile) => inputFile.path).join(', ')}`);
+    // One key for this submit, sent on every resend so the server creates at
+    // most one run for it.
+    const idempotencyKey = createSubmitIdempotencyKey();
+    coreExports.debug(`${prefixLabel} Idempotency key: ${idempotencyKey}`);
     return getActionRuntime()
-        .submitRun(inputFiles, submitPayload)
+        .submitRun(inputFiles, submitPayload, { idempotencyKey })
         .then((response) => {
         const parsedResponse = RunResponseSchema.safeParse(response.data);
         if (!parsedResponse.success) {
@@ -82420,15 +82789,25 @@ async function submitRun(file, fileName) {
         }
         const validData = parsedResponse.data;
         coreExports.info(`${prefixLabel} call succeeded`);
+        if (validData.idempotent_replay === true) {
+            coreExports.info(`${prefixLabel} An earlier request with the same idempotency key already created run ${validData.run_id}; no new run was created.`);
+        }
         coreExports.info('======= process =======');
         logSteps(validData.steps, LogLabels.RUN_SUBMIT);
         return {
             message: validData.message,
             run_id: validData.run_id,
-            organization_id: validData.organization_id
+            organization_id: validData.organization_id ?? undefined,
+            ...(validData.idempotent_replay !== undefined
+                ? { idempotent_replay: validData.idempotent_replay }
+                : {})
         };
     })
         .catch((error) => {
+        const outcomeUnknown = getSubmitOutcomeUnknownInfo(error);
+        if (outcomeUnknown) {
+            coreExports.warning(submitOutcomeUnknownNotice(outcomeUnknown));
+        }
         // Fail fast on Hydra's repo-access pre-flight rejection (HTTP 403,
         // code github_app_repo_access_missing). Surface Hydra's actionable
         // message verbatim instead of letting it look like a generic error.
@@ -83067,7 +83446,7 @@ async function finalizeRun(runId, options = {}) {
 
 // Auto-generated by scripts/generate-version.js. Do not edit manually.
 // Source: package.json
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const CLIENT_VERSION = VERSION;
 const VERSION_INFO = {
     version: VERSION,

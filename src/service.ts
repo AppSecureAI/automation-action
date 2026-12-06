@@ -4,6 +4,9 @@ import * as core from '@actions/core'
 import axios from 'axios'
 import {
   createAppSecAIRuntime,
+  createSubmitIdempotencyKey,
+  getSubmitOutcomeUnknownInfo,
+  type SubmitOutcomeUnknownInfo,
   type SubmitPayloadOptions
 } from './common/core/index.js'
 export { fetchWithRetry } from './common/core/index.js'
@@ -849,6 +852,23 @@ function buildSubmitPayloadOptions(mode: string): SubmitPayloadOptions {
   }
 }
 
+/**
+ * The warning for a submit that failed after it may have reached the server,
+ * so a run may already exist.
+ */
+export function submitOutcomeUnknownNotice(
+  info: SubmitOutcomeUnknownInfo
+): string {
+  const resendNote = info.idempotencyKeyHonoured
+    ? 'The Action resent it with the same idempotency key, so at most one run exists for this submit.'
+    : 'The server did not confirm that it deduplicates repeated submits, so the Action did not resend it, to avoid creating a duplicate run.'
+  return (
+    'The submit request may have reached the server before it failed, so a run may already exist. ' +
+    `${resendNote} Check the AppSecAI dashboard for a run of this commit before re-running this job ` +
+    `(idempotency key: ${info.idempotencyKey}).`
+  )
+}
+
 export async function submitRun(
   file: Buffer | SastInputFile[],
   fileName?: string
@@ -891,9 +911,13 @@ export async function submitRun(
   core.info(
     `${prefixLabel} Submitting ${inputFiles.length} analysis result file${inputFiles.length === 1 ? '' : 's'} for processing: ${inputFiles.map((inputFile) => inputFile.path).join(', ')}`
   )
+  // One key for this submit, sent on every resend so the server creates at
+  // most one run for it.
+  const idempotencyKey = createSubmitIdempotencyKey()
+  core.debug(`${prefixLabel} Idempotency key: ${idempotencyKey}`)
 
   return getActionRuntime()
-    .submitRun(inputFiles, submitPayload)
+    .submitRun(inputFiles, submitPayload, { idempotencyKey })
     .then((response) => {
       const parsedResponse = RunResponseSchema.safeParse(response.data)
 
@@ -906,6 +930,11 @@ export async function submitRun(
       const validData = parsedResponse.data
 
       core.info(`${prefixLabel} call succeeded`)
+      if (validData.idempotent_replay === true) {
+        core.info(
+          `${prefixLabel} An earlier request with the same idempotency key already created run ${validData.run_id}; no new run was created.`
+        )
+      }
       core.info('======= process =======')
 
       logSteps(validData.steps, LogLabels.RUN_SUBMIT)
@@ -913,10 +942,18 @@ export async function submitRun(
       return {
         message: validData.message,
         run_id: validData.run_id,
-        organization_id: validData.organization_id
+        organization_id: validData.organization_id ?? undefined,
+        ...(validData.idempotent_replay !== undefined
+          ? { idempotent_replay: validData.idempotent_replay }
+          : {})
       } as SubmitRunOutput
     })
     .catch((error) => {
+      const outcomeUnknown = getSubmitOutcomeUnknownInfo(error)
+      if (outcomeUnknown) {
+        core.warning(submitOutcomeUnknownNotice(outcomeUnknown))
+      }
+
       // Fail fast on Hydra's repo-access pre-flight rejection (HTTP 403,
       // code github_app_repo_access_missing). Surface Hydra's actionable
       // message verbatim instead of letting it look like a generic error.

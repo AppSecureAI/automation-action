@@ -1,7 +1,7 @@
 {
   "name": "automation-action",
   "description": "Automation Action",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "AppSecAI",
   "type": "module",
   "private": true,

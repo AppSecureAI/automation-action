@@ -18,6 +18,7 @@ import require$$5$1, { domainToASCII } from 'url';
 import require$$1$4 from 'tty';
 import http2 from 'http2';
 import zlib from 'zlib';
+import 'node:crypto';
 
 function getDefaultExportFromCjs (x) {
 	return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, 'default') ? x['default'] : x;
@@ -74340,9 +74341,12 @@ const QuotaInfoSchema = object({
  * Used to validate error responses and extract actionable information.
  */
 object({
-    code: string().optional(),
-    description: string().optional(),
-    organization_id: string().optional(),
+    // Nullable: the gateway's submit errors carry its submit response model as
+    // `detail`, which serializes unset optional fields (code, description,
+    // organization_id, run_id, ...) as null.
+    code: string().nullish(),
+    description: string().nullish(),
+    organization_id: string().nullish(),
     assignment_id: string().optional(),
     expires_at: string().optional(),
     period_start: string().optional(),
@@ -74441,9 +74445,19 @@ object({
     description: string().nullish(),
     steps: StepListSchema,
     run_id: string().nullable(),
-    organization_id: string().optional(),
+    /**
+     * Null when the submit created no run, for example when the gateway skips
+     * a submit triggered by the AppSecAI bot (`run_id` is null too).
+     */
+    organization_id: string().nullish(),
     summary: RunSummarySchema.nullable().optional(),
-    context_updated: ContextUpdatedSchema.optional()
+    context_updated: ContextUpdatedSchema.optional(),
+    /**
+     * True when the request repeated an Idempotency-Key whose run already
+     * existed: run_id is that run and nothing new was created. Absent from
+     * servers that do not honour the key.
+     */
+    idempotent_replay: boolean().optional()
 });
 const SolverResultSchema = object({
     count: number(),

@@ -150,7 +150,10 @@ describe('service.ts', () => {
       await expect(submitRun(inputBuffer, 'file')).rejects.toThrow()
     })
 
-    it('retries transient 503 submit failures and succeeds', async () => {
+    it('retries transient 503 submit failures with the same key when the server honours it', async () => {
+      const { idempotentContract } =
+        await import('../__fixtures__/submit-contract.js')
+      axios.get.mockResolvedValue({ data: idempotentContract() })
       const transientError = new Error('Service Unavailable')
       Object.assign(transientError, {
         isAxiosError: true,
@@ -175,7 +178,140 @@ describe('service.ts', () => {
         run_id: 'run-12345'
       })
       expect(axios.post).toHaveBeenCalledTimes(2)
+      const keys = axios.post.mock.calls.map(
+        ([, , config]) =>
+          (config as { headers: Record<string, string> }).headers[
+            'Idempotency-Key'
+          ]
+      )
+      expect(keys[1]).toBe(keys[0])
     })
+
+    it('does not resend a 503 to a server without submit idempotency and warns that a run may exist', async () => {
+      const { preIdempotencyContract } =
+        await import('../__fixtures__/submit-contract.js')
+      axios.get.mockResolvedValue({ data: preIdempotencyContract() })
+      const transientError = new Error('Service Unavailable')
+      Object.assign(transientError, {
+        isAxiosError: true,
+        response: { status: 503 }
+      })
+      axios.post.mockRejectedValue(transientError)
+
+      await expect(submitRun(Buffer.from('{}'), 'file')).rejects.toThrow(
+        'SERVER ERROR'
+      )
+
+      expect(axios.post).toHaveBeenCalledTimes(1)
+      const warnings = (core.warning as jest.Mock).mock.calls.map(
+        (call) => call[0] as string
+      )
+      expect(warnings).toEqual([
+        expect.stringContaining('so a run may already exist')
+      ])
+      expect(warnings[0]).toContain('did not resend it')
+      expect(warnings[0]).toMatch(/idempotency key: [0-9a-f-]{36}\)/)
+    })
+
+    it('warns that at most one run exists after resends to a server that honours the key', async () => {
+      const { idempotentContract } =
+        await import('../__fixtures__/submit-contract.js')
+      axios.get.mockResolvedValue({ data: idempotentContract() })
+      const timeoutError = new Error('timeout of 480000ms exceeded')
+      Object.assign(timeoutError, { code: 'ECONNABORTED', isAxiosError: true })
+      axios.post.mockRejectedValue(timeoutError)
+
+      await expect(submitRun(Buffer.from('{}'), 'file')).rejects.toThrow(
+        'Request timed out'
+      )
+
+      expect(axios.post).toHaveBeenCalledTimes(5)
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('at most one run exists for this submit')
+      )
+    })
+
+    it('reports a replayed run and returns the indicator', async () => {
+      axios.post.mockResolvedValue({
+        data: {
+          message: 'Submission successful',
+          run_id: 'run-original',
+          organization_id: 'org-1',
+          steps: [],
+          idempotent_replay: true
+        }
+      })
+
+      const result = await submitRun(Buffer.from('{}'), 'file')
+
+      expect(result).toEqual({
+        message: 'Submission successful',
+        run_id: 'run-original',
+        organization_id: 'org-1',
+        idempotent_replay: true
+      })
+      expect(core.info).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'already created run run-original; no new run was created'
+        )
+      )
+    })
+
+    it('returns no run for a gateway response whose organization_id is null', async () => {
+      const { gatewaySubmitResponse } =
+        await import('../__fixtures__/submit-contract.js')
+      axios.post.mockResolvedValue({
+        data: gatewaySubmitResponse({ message: 'Submission not needed' })
+      })
+
+      const result = await submitRun(Buffer.from('{}'), 'file')
+
+      expect(result).toEqual({
+        message: 'Submission not needed',
+        run_id: null,
+        organization_id: undefined,
+        idempotent_replay: false
+      })
+      expect(core.error).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [
+        409,
+        'IDEMPOTENCY_RUN_UNAVAILABLE',
+        'The Run this Idempotency-Key created is no longer available.',
+        '[IDEMPOTENCY_RUN_UNAVAILABLE] The Run this Idempotency-Key created is no longer available.'
+      ],
+      [
+        400,
+        'IDEMPOTENCY_KEY_INVALID',
+        'Idempotency-Key must be 8-200 characters.',
+        '[IDEMPOTENCY_KEY_INVALID] Idempotency-Key must be 8-200 characters.'
+      ],
+      [
+        422,
+        'IDEMPOTENCY_KEY_REUSED',
+        'This Idempotency-Key was already used with a different request.',
+        'This Idempotency-Key was already used with a different request.'
+      ]
+    ])(
+      'reports the gateway description for a %i %s refusal without resending',
+      async (status, code, description, expected) => {
+        const { gatewayIdempotencyRefusal } =
+          await import('../__fixtures__/submit-contract.js')
+        axios.post.mockRejectedValue(
+          gatewayIdempotencyRefusal(status, code, description)
+        )
+
+        await expect(submitRun(Buffer.from('{}'), 'file')).rejects.toThrow(
+          expected
+        )
+
+        expect(axios.post).toHaveBeenCalledTimes(1)
+        expect(axios.get).not.toHaveBeenCalled()
+        expect(core.warning).not.toHaveBeenCalled()
+      }
+    )
 
     it('handles API error with detail description', async () => {
       axios.post.mockRejectedValue({

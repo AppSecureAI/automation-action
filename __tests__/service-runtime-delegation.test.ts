@@ -10,7 +10,9 @@ import {
 
 const mockCreateAppSecAIRuntime = jest.fn()
 const mockRuntimeSubmitRun =
-  jest.fn<(files: unknown, payload: unknown) => Promise<unknown>>()
+  jest.fn<
+    (files: unknown, payload: unknown, options: unknown) => Promise<unknown>
+  >()
 const mockRuntimeGetStatus =
   jest.fn<(runId: string, options: unknown) => Promise<unknown>>()
 const mockRuntimeFinalizeRun =
@@ -62,8 +64,11 @@ jest.unstable_mockModule('../src/input.js', () => ({
   getPrAudience: mockGetPrAudience,
   getAllowMissingRepoAccess: mockGetAllowMissingRepoAccess
 }))
+const actualCore = await import('../src/common/core/submit-idempotency.js')
 jest.unstable_mockModule('../src/common/core/index.js', () => ({
   createAppSecAIRuntime: mockCreateAppSecAIRuntime,
+  createSubmitIdempotencyKey: actualCore.createSubmitIdempotencyKey,
+  getSubmitOutcomeUnknownInfo: actualCore.getSubmitOutcomeUnknownInfo,
   fetchWithRetry: jest.fn()
 }))
 
@@ -125,6 +130,11 @@ describe('service runtime delegation', () => {
         groupingStage: undefined,
         prAudience: undefined,
         allowMissingRepoAccess: false
+      },
+      {
+        idempotencyKey: expect.stringMatching(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+        )
       }
     )
     expect(result).toEqual({
@@ -132,6 +142,21 @@ describe('service runtime delegation', () => {
       run_id: 'run-1',
       organization_id: 'org-1'
     })
+  })
+
+  it('passes a new idempotency key to the runtime for each submit', async () => {
+    mockRuntimeSubmitRun.mockResolvedValue({
+      data: { message: 'submitted', run_id: 'run-1', steps: [] }
+    })
+
+    await submitRun(Buffer.from('{}'), 'a.sarif')
+    await submitRun(Buffer.from('{}'), 'b.sarif')
+
+    const keys = mockRuntimeSubmitRun.mock.calls.map(
+      ([, , options]) => (options as { idempotencyKey: string }).idempotencyKey
+    )
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).not.toBe(keys[1])
   })
 
   it('delegates status transport through the common runtime', async () => {

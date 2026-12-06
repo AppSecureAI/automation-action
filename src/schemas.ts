@@ -25,9 +25,12 @@ export const QuotaInfoSchema = z.object({
  * Used to validate error responses and extract actionable information.
  */
 export const StructuredErrorDetailSchema = z.object({
-  code: z.string().optional(),
-  description: z.string().optional(),
-  organization_id: z.string().optional(),
+  // Nullable: the gateway's submit errors carry its submit response model as
+  // `detail`, which serializes unset optional fields (code, description,
+  // organization_id, run_id, ...) as null.
+  code: z.string().nullish(),
+  description: z.string().nullish(),
+  organization_id: z.string().nullish(),
   assignment_id: z.string().optional(),
   expires_at: z.string().optional(),
   period_start: z.string().optional(),
@@ -130,9 +133,19 @@ export const RunResponseSchema = z.object({
   description: z.string().nullish(),
   steps: StepListSchema,
   run_id: z.string().nullable(),
-  organization_id: z.string().optional(),
+  /**
+   * Null when the submit created no run, for example when the gateway skips
+   * a submit triggered by the AppSecAI bot (`run_id` is null too).
+   */
+  organization_id: z.string().nullish(),
   summary: RunSummarySchema.nullable().optional(),
-  context_updated: ContextUpdatedSchema.optional()
+  context_updated: ContextUpdatedSchema.optional(),
+  /**
+   * True when the request repeated an Idempotency-Key whose run already
+   * existed: run_id is that run and nothing new was created. Absent from
+   * servers that do not honour the key.
+   */
+  idempotent_replay: z.boolean().optional()
 })
 
 export const SolverResultSchema = z.object({

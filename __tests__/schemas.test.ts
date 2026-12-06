@@ -14,8 +14,10 @@ import {
   SolverResultsSchema,
   ProcessStatusSchema,
   ProcessStatusValueSchema,
-  RunProcessTrackingSchema
+  RunProcessTrackingSchema,
+  StructuredErrorDetailSchema
 } from '../src/schemas'
+import { gatewaySubmitResponse } from '../__fixtures__/submit-contract.js'
 
 // Test data factories
 const createStep = (
@@ -172,6 +174,47 @@ describe('schemas.ts', () => {
       const parsed = RunResponseSchema.safeParse(testData)
 
       expect(parsed.data).toStrictEqual(testData)
+    })
+
+    test('keeps the idempotent replay indicator and accepts responses without it', () => {
+      const replayed = {
+        ...createRunResponse({ run_id: 'run-original' }),
+        idempotent_replay: true
+      }
+      expect(RunResponseSchema.safeParse(replayed).data).toStrictEqual(replayed)
+      expect(
+        RunResponseSchema.safeParse(createRunResponse()).data
+      ).not.toHaveProperty('idempotent_replay')
+      expect(
+        RunResponseSchema.safeParse({
+          ...createRunResponse(),
+          idempotent_replay: 'yes'
+        }).success
+      ).toBe(false)
+    })
+
+    test('parses the gateway response for a submit that created no run', () => {
+      // The gateway answers a submit triggered by its own bot with no run:
+      // run_id and organization_id are serialized as null.
+      const parsed = RunResponseSchema.safeParse(
+        gatewaySubmitResponse({ message: 'Submission not needed' })
+      )
+
+      expect(parsed.success).toBe(true)
+      expect(parsed.data).toMatchObject({
+        message: 'Submission not needed',
+        run_id: null,
+        organization_id: null,
+        idempotent_replay: false
+      })
+    })
+
+    test('rejects a non-string organization_id', () => {
+      expect(
+        RunResponseSchema.safeParse(
+          gatewaySubmitResponse({ run_id: 'run-1', organization_id: 42 })
+        ).success
+      ).toBe(false)
     })
 
     test('must fail validation with invalid data', () => {
@@ -673,6 +716,45 @@ describe('schemas.ts', () => {
       // reconcile_status is not part of the schema, so it's dropped during parsing
       expect(parsed.data?.find_status).toBeDefined()
       expect(parsed.data?.triage_status).toBeDefined()
+    })
+  })
+
+  describe('StructuredErrorDetailSchema', () => {
+    test('parses the gateway submit error detail, whose unset fields are null', () => {
+      const detail = gatewaySubmitResponse({
+        message: 'Submission failed',
+        description:
+          'A newer request with this Idempotency-Key took over this one.',
+        code: 'IDEMPOTENCY_ATTEMPT_SUPERSEDED'
+      })
+
+      const parsed = StructuredErrorDetailSchema.safeParse(detail)
+
+      expect(parsed.success).toBe(true)
+      expect(parsed.data).toMatchObject({
+        code: 'IDEMPOTENCY_ATTEMPT_SUPERSEDED',
+        description:
+          'A newer request with this Idempotency-Key took over this one.',
+        organization_id: null
+      })
+    })
+
+    test('parses a detail with no code and no description', () => {
+      const parsed = StructuredErrorDetailSchema.safeParse(
+        gatewaySubmitResponse({ message: 'Upload Failed', description: null })
+      )
+
+      expect(parsed.success).toBe(true)
+      expect(parsed.data?.code).toBeNull()
+      expect(parsed.data?.description).toBeNull()
+    })
+
+    test('rejects a non-string code', () => {
+      expect(
+        StructuredErrorDetailSchema.safeParse(
+          gatewaySubmitResponse({ code: 409 })
+        ).success
+      ).toBe(false)
     })
   })
 })

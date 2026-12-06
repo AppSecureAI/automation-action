@@ -15,6 +15,11 @@ export type SubmitRunOutput = {
   run_id: string | null
   organization_id?: string
   context_updated?: ContextUpdatedStatus
+  /**
+   * True when an earlier request with the same idempotency key already
+   * created this run, so this submit created nothing new.
+   */
+  idempotent_replay?: boolean
 }
 
 export const ProcessingModeExternal = {
@@ -152,11 +157,11 @@ export interface QuotaInfo {
  */
 export interface StructuredErrorDetail {
   /** Error code identifying the type of error */
-  code?: string
+  code?: string | null
   /** Human-readable error description */
-  description?: string
+  description?: string | null
   /** Organization ID associated with the error */
-  organization_id?: string
+  organization_id?: string | null
   /** Assignment ID for the plan assignment */
   assignment_id?: string
   /** Expiration timestamp for expired plans (ISO 8601 format) */

@@ -1,0 +1,231 @@
+{
+  "components": {
+    "schemas": {
+      "Body_submit_in_product_api_product_submit_post": {
+        "properties": {
+          "auto_create_prs": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Create Prs"
+          },
+          "auto_remediate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Remediate"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "contentMediaType": "application/octet-stream",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repository"
+          }
+        },
+        "title": "Body_submit_in_product_api_product_submit_post",
+        "type": "object"
+      },
+      "Step": {
+        "properties": {
+          "detail": {
+            "description": "The description of the step",
+            "example": "Scan initialized with ID: [id]",
+            "title": "Detail",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name of the step",
+            "example": "Initialize scan",
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StepStatus",
+            "description": "The status of the step",
+            "example": "completed"
+          }
+        },
+        "required": ["name", "status", "detail"],
+        "title": "Step",
+        "type": "object"
+      },
+      "StepStatus": {
+        "enum": ["completed", "failed"],
+        "title": "StepStatus",
+        "type": "string"
+      },
+      "SubmitResponse": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional detailed description",
+            "example": "The file upload was completed successfully",
+            "title": "Description"
+          },
+          "idempotent_replay": {
+            "default": false,
+            "description": "True when the request repeated an Idempotency-Key whose Run already existed; run_id is that Run and nothing new was uploaded or created",
+            "title": "Idempotent Replay",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "A response message indicating the outcome",
+            "example": "Submission successful",
+            "title": "Message",
+            "type": "string"
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Organization ID associated with the submitted run",
+            "title": "Organization Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ID of the Run",
+            "title": "Run Id"
+          },
+          "run_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Run's status when it was created. 'pending' means the Run is waiting for the code upload and starts when it finishes.",
+            "title": "Run Status"
+          },
+          "steps": {
+            "description": "List of steps detailing the submission process",
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": ["message", "steps"],
+        "title": "SubmitResponse",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "API gateway submit route (trimmed)",
+    "version": "fixture"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api-product/submit": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_submit_in_product_api_product_submit_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    }
+  }
+}
