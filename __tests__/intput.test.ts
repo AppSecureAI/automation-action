@@ -34,9 +34,9 @@ describe('input.ts', () => {
       expect(core.warning).not.toHaveBeenCalled()
     })
 
-    it('returns individual_cc and warns if mode is invalid', () => {
+    it('returns undefined and warns if mode is invalid', () => {
       core.getInput.mockReturnValue('invalid_mode')
-      expect(getMode()).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
+      expect(getMode()).toBeUndefined()
       expect(core.warning).toHaveBeenCalledWith(
         expect.stringContaining(
           'Warning: Provided mode "invalid_mode" is not valid'
@@ -47,9 +47,9 @@ describe('input.ts', () => {
       )
     })
 
-    it('returns individual_cc when mode is empty (default)', () => {
+    it('returns undefined when mode is empty (server default)', () => {
       core.getInput.mockReturnValue('')
-      expect(getMode()).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
+      expect(getMode()).toBeUndefined()
       expect(core.warning).not.toHaveBeenCalled()
     })
   })

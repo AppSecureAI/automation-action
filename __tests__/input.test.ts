@@ -30,7 +30,6 @@ const {
   getPrAudience,
   getGroupingEnabled,
   getGroupingStrategy,
-  isGroupingStrategyConfigured,
   getMaxVulnerabilitiesPerPr,
   isMaxVulnerabilitiesPerPrConfigured,
   getGroupingStage,
@@ -191,9 +190,9 @@ describe('input.ts', () => {
       expect(core.warning).not.toHaveBeenCalled()
     })
 
-    it('returns individual_cc when mode is empty (default)', () => {
+    it('returns undefined when mode is empty so the server default applies', () => {
       core.getInput.mockReturnValue('')
-      expect(getMode()).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
+      expect(getMode()).toBeUndefined()
       expect(core.warning).not.toHaveBeenCalled()
     })
 
@@ -203,13 +202,16 @@ describe('input.ts', () => {
       expect(core.warning).not.toHaveBeenCalled()
     })
 
-    it('returns individual_cc and warns when mode is invalid', () => {
+    it('returns undefined and warns when mode is invalid', () => {
       core.getInput.mockReturnValue('turbo_mode')
-      expect(getMode()).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
+      expect(getMode()).toBeUndefined()
       expect(core.warning).toHaveBeenCalledWith(
         expect.stringContaining(
           'Warning: Provided mode "turbo_mode" is not valid'
         )
+      )
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('server default')
       )
       expect(core.warning).toHaveBeenCalledWith(
         expect.stringContaining('Allowed modes are:')
@@ -245,9 +247,9 @@ describe('input.ts', () => {
       )
     })
 
-    it('treats push as invalid mode and falls back to individual_cc', () => {
+    it('treats push as invalid mode and leaves the mode to the server', () => {
       core.getInput.mockReturnValue('push')
-      expect(getMode()).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
+      expect(getMode()).toBeUndefined()
       expect(core.warning).toHaveBeenCalledWith(
         expect.stringContaining('Provided mode "push" is not valid')
       )
@@ -264,14 +266,14 @@ describe('input.ts', () => {
       )
     })
 
-    it('two different unknown modes both fall back to individual_cc (payload determinism)', () => {
+    it('two different unknown modes both leave the mode unset (payload determinism)', () => {
       core.getInput.mockReturnValue('unknown_mode_a')
       const resultA = getMode()
       core.warning.mockReset()
       core.getInput.mockReturnValue('unknown_mode_b')
       const resultB = getMode()
-      expect(resultA).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
-      expect(resultB).toBe(ProcessingModeExternal.INDIVIDUAL_CC)
+      expect(resultA).toBeUndefined()
+      expect(resultB).toBeUndefined()
     })
 
     it('prefers PROCESSING_MODE workflow env var', () => {
@@ -747,19 +749,20 @@ describe('input.ts', () => {
         expect(getGroupingStrategy()).toBe(GroupingStrategy.SMART)
       })
 
-      it('returns cwe_category by default', () => {
+      it('returns undefined when unset so the server default applies', () => {
         core.getInput.mockReturnValue('')
-        expect(getGroupingStrategy()).toBe(GroupingStrategy.CWE_CATEGORY)
+        expect(getGroupingStrategy()).toBeUndefined()
+        expect(core.warning).not.toHaveBeenCalled()
       })
 
-      it('returns cwe_category and warns for invalid value', () => {
+      it('returns undefined and warns for invalid value', () => {
         process.env.GROUPING_STRATEGY = 'invalid_strategy'
-        expect(getGroupingStrategy()).toBe(GroupingStrategy.CWE_CATEGORY)
+        expect(getGroupingStrategy()).toBeUndefined()
         expect(core.warning).toHaveBeenCalledWith(
           expect.stringContaining('Invalid grouping-strategy')
         )
         expect(core.warning).toHaveBeenCalledWith(
-          expect.stringContaining('cwe_category')
+          expect.stringContaining('server default')
         )
       })
 
@@ -775,22 +778,11 @@ describe('input.ts', () => {
         expect(getGroupingStrategy()).toBe(GroupingStrategy.MODULE)
       })
 
-      it('detects configured strategy from workflow env, action env, or action input', () => {
-        core.getInput.mockReturnValue('')
-        expect(isGroupingStrategyConfigured()).toBe(false)
-
-        process.env.GROUPING_STRATEGY = 'smart'
-        expect(isGroupingStrategyConfigured()).toBe(true)
-
-        delete process.env.GROUPING_STRATEGY
-        process.env.INPUT_GROUPING_STRATEGY = 'module'
-        expect(isGroupingStrategyConfigured()).toBe(true)
-
-        delete process.env.INPUT_GROUPING_STRATEGY
+      it('reads the strategy from the action input when no env var is set', () => {
         core.getInput.mockImplementation((name) =>
           name === 'grouping-strategy' ? 'file_proximity' : ''
         )
-        expect(isGroupingStrategyConfigured()).toBe(true)
+        expect(getGroupingStrategy()).toBe(GroupingStrategy.FILE_PROXIMITY)
       })
     })
 

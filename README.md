@@ -110,22 +110,27 @@ jobs:
 
 ## Common Options
 
-| Setting                                     | Type  | Description                                                                                                                                                                          | Default          |
-| ------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- |
-| `api-url`                                   | input | Optional AppSecAI API base URL. Leave unset unless AppSecAI Support provides a custom endpoint.                                                                                      | standard service |
-| `file`                                      | input | One SARIF, JSON, CSV, TSV, or XML report to submit.                                                                                                                                  | unset            |
-| `files`                                     | input | Newline- or comma-separated report paths for a multi-scanner run.                                                                                                                    | unset            |
-| `processing-mode`                           | input | Product processing mode: `individual`, `individual_cc`, or `group_cc`.                                                                                                               | `individual_cc`  |
-| `auto-remediate`                            | input | Leave unset to use the organization setting (remediation is on by default); set `'true'` or `'false'` to override for this run. Overridden by `AUTO_REMEDIATE` when that env is set. | unset            |
-| `update-context`                            | input | Request fresh repository security context before the scan.                                                                                                                           | `false`          |
-| `allow-missing-repo-access`                 | input | Start the run even if the AppSecAI GitHub App cannot yet push to the target repository (see below).                                                                                  | `false`          |
-| `allow-long-run-handoff`                    | input | Explicitly allow an active run with a dashboard URL to be handed off after the monitoring window; the default is fail-closed.                                                        | `false`          |
-| `pr-audience`                               | input | Ordered reviewer audiences for generated remediation PR content. This explicit input overrides `PR_AUDIENCE`.                                                                        | unset            |
-| `PR_AUDIENCE`                               | env   | Fallback ordered reviewer audiences when `pr-audience` is not set, for example `security,engineering`.                                                                               | unset            |
-| `PROCESSING_MODE`                           | env   | Workflow-level override for `processing-mode`.                                                                                                                                       | unset            |
-| `AUTO_CREATE_PRS`                           | env   | Open remediation pull requests when fixes are ready.                                                                                                                                 | `false`          |
-| `CREATE_ISSUES_FOR_INCOMPLETE_REMEDIATIONS` | env   | Create GitHub Issues for eligible remediation outcomes that do not produce PRs, such as remediation validation failures.                                                             | `false`          |
-| `COMMENT_MODIFICATION_MODE`                 | env   | Controls how existing comments are preserved when remediation changes are prepared.                                                                                                  | `basic`          |
+| Setting                                     | Type  | Description                                                                                                                                                                          | Default                         |
+| ------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
+| `api-url`                                   | input | Optional AppSecAI API base URL. Leave unset unless AppSecAI Support provides a custom endpoint.                                                                                      | standard service                |
+| `file`                                      | input | One SARIF, JSON, CSV, TSV, or XML report to submit.                                                                                                                                  | unset                           |
+| `files`                                     | input | Newline- or comma-separated report paths for a multi-scanner run.                                                                                                                    | unset                           |
+| `processing-mode`                           | input | Product processing mode: `individual`, `individual_cc`, or `group_cc`. Leave unset to use the server default (grouped, smart).                                                       | server default (grouped, smart) |
+| `auto-remediate`                            | input | Leave unset to use the organization setting (remediation is on by default); set `'true'` or `'false'` to override for this run. Overridden by `AUTO_REMEDIATE` when that env is set. | unset                           |
+| `update-context`                            | input | Request fresh repository security context before the scan.                                                                                                                           | `false`                         |
+| `allow-missing-repo-access`                 | input | Start the run even if the AppSecAI GitHub App cannot yet push to the target repository (see below).                                                                                  | `false`                         |
+| `allow-long-run-handoff`                    | input | Explicitly allow an active run with a dashboard URL to be handed off after the monitoring window; the default is fail-closed.                                                        | `false`                         |
+| `pr-audience`                               | input | Ordered reviewer audiences for generated remediation PR content. This explicit input overrides `PR_AUDIENCE`.                                                                        | unset                           |
+| `PR_AUDIENCE`                               | env   | Fallback ordered reviewer audiences when `pr-audience` is not set, for example `security,engineering`.                                                                               | unset                           |
+| `PROCESSING_MODE`                           | env   | Workflow-level override for `processing-mode`.                                                                                                                                       | unset                           |
+| `AUTO_CREATE_PRS`                           | env   | Open remediation pull requests when fixes are ready.                                                                                                                                 | `false`                         |
+| `CREATE_ISSUES_FOR_INCOMPLETE_REMEDIATIONS` | env   | Create GitHub Issues for eligible remediation outcomes that do not produce PRs, such as remediation validation failures.                                                             | `false`                         |
+| `COMMENT_MODIFICATION_MODE`                 | env   | Controls how existing comments are preserved when remediation changes are prepared.                                                                                                  | `basic`                         |
+
+When `processing-mode` or the grouping strategy is not set, the action leaves it
+out of the request and the server default (grouped, smart) applies. Set either
+one to choose a specific mode or strategy for a workflow; the examples above
+choose `group_cc` explicitly.
 
 Advanced settings such as grouping strategy and maximum vulnerabilities per PR
 are documented in the
@@ -198,12 +203,13 @@ findings and fix outcomes, see the
 
 The action exposes these run outputs for downstream workflow steps:
 
-| Output          | Description                                                                    |
-| --------------- | ------------------------------------------------------------------------------ |
-| `run-id`        | AppSecAI run ID, when a run was created.                                       |
-| `run-status`    | Final observed run status, or `not_created` if no run was created.             |
-| `run-complete`  | `true` only when the run reached a completed terminal state during the action. |
-| `dashboard-url` | AppSecAI dashboard URL for the run, when available.                            |
+| Output           | Description                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run-id`         | AppSecAI run ID, when a run was created.                                                                                                                      |
+| `run-status`     | Final observed run status: `completed` (any completed-like server status), `failed`, `paused`, a non-terminal status, or `not_created` if no run was created. |
+| `run-status-raw` | Final run status exactly as the server reports it (for example `completed_with_warnings` or `push_failed`). Same as `run-status` when the server sent none.   |
+| `run-complete`   | `true` only when the run reached a completed terminal state (any completed-like status) during the action.                                                    |
+| `dashboard-url`  | AppSecAI dashboard URL for the run, when available.                                                                                                           |
 
 ## Troubleshooting
 

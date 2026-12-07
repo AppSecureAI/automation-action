@@ -26,7 +26,6 @@ const mockGetMaxVulnerabilitiesPerPr = jest.fn()
 const mockIsMaxVulnerabilitiesPerPrConfigured = jest.fn()
 const mockGetGroupingEnabled = jest.fn()
 const mockGetGroupingStrategy = jest.fn()
-const mockIsGroupingStrategyConfigured = jest.fn()
 const mockGetGroupingStage = jest.fn()
 const mockIsGroupingStageConfigured = jest.fn()
 const mockGetPrAudience = jest.fn()
@@ -47,7 +46,6 @@ jest.mock('../src/input', () => ({
   isMaxVulnerabilitiesPerPrConfigured: mockIsMaxVulnerabilitiesPerPrConfigured,
   getGroupingEnabled: mockGetGroupingEnabled,
   getGroupingStrategy: mockGetGroupingStrategy,
-  isGroupingStrategyConfigured: mockIsGroupingStrategyConfigured,
   getGroupingStage: mockGetGroupingStage,
   isGroupingStageConfigured: mockIsGroupingStageConfigured,
   getPrAudience: mockGetPrAudience,
@@ -106,7 +104,6 @@ describe('service.ts', () => {
     mockIsMaxVulnerabilitiesPerPrConfigured.mockReturnValue(false)
     mockGetGroupingEnabled.mockReturnValue(false)
     mockGetGroupingStrategy.mockReturnValue('cwe_category')
-    mockIsGroupingStrategyConfigured.mockReturnValue(false)
     mockGetGroupingStage.mockReturnValue('pre_push')
     mockIsGroupingStageConfigured.mockReturnValue(false)
     mockGetPrAudience.mockReturnValue('')
@@ -475,6 +472,61 @@ describe('service.ts', () => {
         expect(formData.get('processing_mode')).toBe('group_cc')
       })
 
+      it('omits processing_mode and grouping_strategy when neither is set so the server default applies', async () => {
+        const buf = Buffer.from('{}')
+        await submitRun(buf, 'file.json')
+        const [, formData] = axios.post.mock.calls[0] as [unknown, FormData]
+        expect(formData.has('processing_mode')).toBe(false)
+        expect(formData.has('grouping_strategy')).toBe(false)
+        // Other submit controls are still sent.
+        expect(formData.get('auto_create_prs')).toBe('false')
+        expect(formData.get('comment_modification_mode')).toBe('basic')
+        expect(core.warning).not.toHaveBeenCalledWith(
+          expect.stringContaining('processing-mode')
+        )
+      })
+
+      it.each(['individual', 'individual_cc', 'group_cc'])(
+        'forwards an explicit processing mode %s unchanged',
+        async (mode) => {
+          process.env.PROCESSING_MODE = mode
+          const buf = Buffer.from('{}')
+          await submitRun(buf, 'file.json')
+          const [, formData] = axios.post.mock.calls[0] as [unknown, FormData]
+          expect(formData.get('processing_mode')).toBe(mode)
+        }
+      )
+
+      it('forwards an explicit grouping strategy unchanged', async () => {
+        process.env.GROUPING_STRATEGY = 'cwe_category'
+        const buf = Buffer.from('{}')
+        await submitRun(buf, 'file.json')
+        const [, formData] = axios.post.mock.calls[0] as [unknown, FormData]
+        expect(formData.get('grouping_strategy')).toBe('cwe_category')
+      })
+
+      it('omits processing_mode and warns when the mode is not recognised', async () => {
+        process.env.PROCESSING_MODE = 'turbo_mode'
+        const buf = Buffer.from('{}')
+        await submitRun(buf, 'file.json')
+        const [, formData] = axios.post.mock.calls[0] as [unknown, FormData]
+        expect(formData.has('processing_mode')).toBe(false)
+        expect(core.warning).toHaveBeenCalledWith(
+          expect.stringContaining('"turbo_mode" is not valid')
+        )
+      })
+
+      it('omits grouping_strategy and warns when the strategy is not recognised', async () => {
+        process.env.GROUPING_STRATEGY = 'by_vibes'
+        const buf = Buffer.from('{}')
+        await submitRun(buf, 'file.json')
+        const [, formData] = axios.post.mock.calls[0] as [unknown, FormData]
+        expect(formData.has('grouping_strategy')).toBe(false)
+        expect(core.warning).toHaveBeenCalledWith(
+          expect.stringContaining('Invalid grouping-strategy "by_vibes"')
+        )
+      })
+
       it('does not include grouping_enabled in payload even when grouping-enabled=true', async () => {
         process.env.GROUPING_ENABLED = 'true'
         const buf = Buffer.from('{}')
@@ -627,7 +679,7 @@ describe('service.ts', () => {
         const [url, formData] = axios.post.mock.calls[0] as [string, FormData]
         expect(url).toBe('https://some-url/api-product/submit')
         expect(formData.has('auto_remediate')).toBe(false)
-        expect(formData.get('processing_mode')).toBe('individual_cc')
+        expect(formData.has('processing_mode')).toBe(false)
       })
 
       it('sends auto_remediate=true when the auto-remediate input is true', async () => {
@@ -1844,6 +1896,148 @@ describe('service.ts', () => {
     expect(core.warning).toHaveBeenCalledWith(
       '[Analysis Processing Status]: Run completed with warnings: 3 of 3 findings could not be matched to files in the uploaded source code.'
     )
+  })
+
+  describe('terminal run statuses (Product READ_TERMINAL_RUN_STATUSES)', () => {
+    const statusResponse = (runStatus: string) => ({
+      data: {
+        message: 'Run status',
+        run_status: runStatus,
+        results: null,
+        process_tracking: null
+      }
+    })
+
+    it.each([
+      'completed_with_errors',
+      'completed_but_db_error',
+      'done',
+      'succeeded',
+      'skipped',
+      'no_vulnerabilities',
+      'not_scheduled',
+      'skipped_duplicate'
+    ])('treats %s as completed and keeps the raw value', async (runStatus) => {
+      axios.get.mockResolvedValue(statusResponse(runStatus))
+
+      const result = await getStatus('test-id')
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: 'completed',
+          runStatus,
+          reasonCode: `RUN_STATUS_${runStatus.toUpperCase()}`,
+          diagnostic: `run_status=${runStatus}`
+        })
+      )
+    })
+
+    it.each(['error', 'push_failed'])(
+      'treats %s as failed and keeps the raw value',
+      async (runStatus) => {
+        axios.get.mockResolvedValue(statusResponse(runStatus))
+
+        const result = await getStatus('test-id')
+
+        expect(result).toEqual(
+          expect.objectContaining({
+            status: 'failed',
+            runStatus,
+            reasonCode: `RUN_STATUS_${runStatus.toUpperCase()}`,
+            error: `Run ended with status ${runStatus}`
+          })
+        )
+      }
+    )
+
+    it('treats canceled (US spelling) like cancelled', async () => {
+      axios.get.mockResolvedValue(statusResponse('canceled'))
+
+      const result = await getStatus('test-id')
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: 'failed',
+          runStatus: 'canceled',
+          reasonCode: 'RUN_CANCELLED',
+          error: 'Run was cancelled'
+        })
+      )
+    })
+
+    it('reports the raw value as sent, while matching case-insensitively', async () => {
+      axios.get.mockResolvedValue(statusResponse('Completed_With_Errors'))
+
+      const result = await getStatus('test-id')
+
+      expect(result.status).toBe('completed')
+      expect(result.runStatus).toBe('Completed_With_Errors')
+      expect(core.warning).toHaveBeenCalledWith(
+        '[Analysis Processing Status]: Run finished with status Completed_With_Errors'
+      )
+    })
+
+    it('uses the overall error message for a failed-like status when present', async () => {
+      axios.get.mockResolvedValue({
+        data: {
+          message: 'Run status',
+          run_status: 'push_failed',
+          results: null,
+          process_tracking: {
+            overall_status: {
+              status: 'failed',
+              error_message: 'GitHub rejected the push'
+            }
+          }
+        }
+      })
+
+      const result = await getStatus('test-id')
+
+      expect(result.error).toBe('GitHub rejected the push')
+      expect(result.diagnostic).toBe(
+        'run_status=push_failed: GitHub rejected the push'
+      )
+    })
+
+    it('keeps the raw value on the existing completed and failed statuses', async () => {
+      axios.get.mockResolvedValue(statusResponse('completed_with_warnings'))
+      expect((await getStatus('test-id')).runStatus).toBe(
+        'completed_with_warnings'
+      )
+      axios.get.mockResolvedValue(statusResponse('failed'))
+      expect((await getStatus('test-id')).runStatus).toBe('failed')
+    })
+
+    it('stops polling at a legacy terminal status instead of running to the limit', async () => {
+      axios.get
+        .mockResolvedValueOnce(statusResponse('in_progress'))
+        .mockResolvedValueOnce(statusResponse('no_vulnerabilities'))
+        .mockResolvedValue(statusResponse('in_progress'))
+
+      const result = await pollStatusUntilComplete(
+        () => getStatus('test-id'),
+        5,
+        0
+      )
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: 'completed',
+          runStatus: 'no_vulnerabilities'
+        })
+      )
+      expect(axios.get).toHaveBeenCalledTimes(2)
+    })
+
+    it('still polls on a non-terminal status', async () => {
+      axios.get.mockResolvedValue(statusResponse('in_progress'))
+
+      const result = await getStatus('test-id')
+
+      expect(result.status).toBe('progress')
+      expect(result.runStatus).toBe('in_progress')
+    })
   })
 
   it('returns paused status (not failed) when run_status is paused', async () => {

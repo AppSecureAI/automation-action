@@ -1,0 +1,91 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`utils.ts fix results rendering (contract fixture) Final Results console output, legacy shape 1`] = `
+"
+        /\\
+       /  \\
+      /    \\
+     /  (◉) \\
+    /__/  \\__\\
+     AppSecAI
+  https://www.appsecai.io/
+
+╔═══════════════════════════════════════════════════════════════╗
+║                      Final Results                            ║
+╚═══════════════════════════════════════════════════════════════╝
+
+Run ID: run-spring
+Duration: 1m
+
+┌─ Vulnerability Summary
+│  Total: 55
+│  ├─ True Positives: 34 (61.8%)
+│  ├─ False Positives: 0 (0.0%)
+│  └─ Manual Review Required: 21 (38.2%)
+│
+├─ Triage Attention
+│  ├─ Handled Errors: 0
+│  └─ Manual Review Required: 21
+│
+├─ Outcome Breakdown
+│  ├─ 21 manual review
+│  └─ 6 remediation validation failures
+│
+├─ Remediation Results
+│  ├─ Fixed: 23
+│  ├─ Validation failed: 6
+│  ├─ Manual review: 21
+│  ├─ Pull requests opened: 23
+│  └─ Fix rate (of 34 true positives): 67.6%
+│
+├─ Pull Requests (23)
+│  No pull requests created
+│
+└─────────────────────────────────────────────────────────────"
+`;
+
+exports[`utils.ts fix results rendering (contract fixture) Final Results console output, typed shape 1`] = `
+"
+        /\\
+       /  \\
+      /    \\
+     /  (◉) \\
+    /__/  \\__\\
+     AppSecAI
+  https://www.appsecai.io/
+
+╔═══════════════════════════════════════════════════════════════╗
+║                      Final Results                            ║
+╚═══════════════════════════════════════════════════════════════╝
+
+Run ID: run-spring
+Duration: 1m
+
+┌─ Vulnerability Summary
+│  Total: 55
+│  ├─ True Positives: 34 (61.8%)
+│  ├─ False Positives: 0 (0.0%)
+│  └─ Manual Review Required: 21 (38.2%)
+│
+├─ Triage Attention
+│  ├─ Handled Errors: 0
+│  └─ Manual Review Required: 21
+│
+├─ Outcome Breakdown
+│  ├─ 21 manual review
+│  └─ 6 remediation validation failures
+│
+├─ Remediation Results
+│  ├─ Fixed: 25
+│  ├─ Validation failed: 6
+│  ├─ Manual review: 24
+│  ├─ Skipped by policy: 0
+│  ├─ Never attempted: 21
+│  ├─ Pull requests opened: 23
+│  └─ Fix rate (of 34 true positives): 73.5%
+│
+├─ Pull Requests (23)
+│  No pull requests created
+│
+└─────────────────────────────────────────────────────────────"
+`;

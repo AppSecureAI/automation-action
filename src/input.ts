@@ -10,6 +10,10 @@ import {
   GroupingStrategy,
   GroupingStage
 } from './types.js'
+import {
+  SERVER_DEFAULT_GROUPING_STRATEGY_LABEL,
+  SERVER_DEFAULT_PROCESSING_MODE_LABEL
+} from './constants.js'
 
 /**
  * Gets an input value from environment variables or action inputs.
@@ -65,13 +69,23 @@ const LEGACY_MODE_MAP: Record<string, ProcessingModeExternal> = {
   individual_without_push: ProcessingModeExternal.INDIVIDUAL
 }
 
-export function getMode() {
-  const mode =
-    getInputValue(
-      'processing-mode',
-      'INPUT_PROCESSING_MODE',
-      'PROCESSING_MODE'
-    ) || ProcessingModeExternal.INDIVIDUAL_CC
+/**
+ * Returns the processing mode the user chose, or undefined when none was set.
+ *
+ * When undefined, the Action omits processing_mode from the submit request so
+ * the server default applies (grouped, smart). An unrecognised value is
+ * reported and also left to the server default.
+ */
+export function getMode(): ProcessingModeExternal | undefined {
+  const mode = getInputValue(
+    'processing-mode',
+    'INPUT_PROCESSING_MODE',
+    'PROCESSING_MODE'
+  )
+
+  if (mode === '') {
+    return undefined
+  }
 
   if ((Object.values(ProcessingModeExternal) as string[]).includes(mode)) {
     return mode as ProcessingModeExternal
@@ -87,10 +101,10 @@ export function getMode() {
 
   const allowedModes = Object.values(ProcessingModeExternal).join(', ')
   core.warning(
-    `Warning: Provided mode "${mode}" is not valid. Using default mode "${ProcessingModeExternal.INDIVIDUAL_CC}".`
+    `Warning: Provided mode "${mode}" is not valid. Using the ${SERVER_DEFAULT_PROCESSING_MODE_LABEL}.`
   )
   core.warning(`Allowed modes are: ${allowedModes}`)
-  return ProcessingModeExternal.INDIVIDUAL_CC
+  return undefined
 }
 
 export function getUseTriageCc(): boolean {
@@ -338,35 +352,30 @@ export function getGroupingEnabled(): boolean {
   return value === 'true'
 }
 
-export function getGroupingStrategy(): GroupingStrategy {
-  const strategy =
-    getInputValue(
-      'grouping-strategy',
-      'INPUT_GROUPING_STRATEGY',
-      'GROUPING_STRATEGY'
-    ) || GroupingStrategy.CWE_CATEGORY
+/**
+ * Returns the grouping strategy the user chose, or undefined when none was set.
+ *
+ * When undefined, the Action omits grouping_strategy from the submit request so
+ * the server default (smart) applies. An unrecognised value is reported and
+ * also left to the server default.
+ */
+export function getGroupingStrategy(): GroupingStrategy | undefined {
+  const strategy = getInputValue(
+    'grouping-strategy',
+    'INPUT_GROUPING_STRATEGY',
+    'GROUPING_STRATEGY'
+  )
+  if (strategy === '') {
+    return undefined
+  }
   if (!(Object.values(GroupingStrategy) as string[]).includes(strategy)) {
     const allowedStrategies = Object.values(GroupingStrategy).join(', ')
     core.warning(
-      `Invalid grouping-strategy "${strategy}". Allowed values: ${allowedStrategies}. Using default: cwe_category`
+      `Invalid grouping-strategy "${strategy}". Allowed values: ${allowedStrategies}. Using the ${SERVER_DEFAULT_GROUPING_STRATEGY_LABEL}.`
     )
-    return GroupingStrategy.CWE_CATEGORY
+    return undefined
   }
   return strategy as GroupingStrategy
-}
-
-export function isGroupingStrategyConfigured(): boolean {
-  const workflowValue = process.env.GROUPING_STRATEGY
-  if (workflowValue !== undefined && workflowValue !== '') {
-    return true
-  }
-
-  const envValue = process.env.INPUT_GROUPING_STRATEGY
-  if (envValue !== undefined && envValue !== '') {
-    return true
-  }
-
-  return core.getInput('grouping-strategy') !== ''
 }
 
 export function getMaxVulnerabilitiesPerPr(): number {

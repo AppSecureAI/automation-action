@@ -1,0 +1,16 @@
+{
+  "component": "medusa",
+  "version": "1.0.14",
+  "git": {
+    "sha": "0000000000000000000000000000000000000000",
+    "sha_short": "000000000000",
+    "tag": "v1.0.14"
+  },
+  "build": { "date": "2026-12-07T00:00:00Z", "number": null },
+  "api": {
+    "version": "v1",
+    "min_compatible_client": "1.0.0",
+    "capabilities": ["submit_idempotency"]
+  },
+  "environment": "production"
+}

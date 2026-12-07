@@ -67,6 +67,25 @@ export const RepoAccessErrorDetailSchema = z.object({
 })
 
 /**
+ * Typed remediation outcome block carried on the run summary.
+ * Nested triage/remediation count keys arrive camelCase (truePositive,
+ * unableToFix, notScheduled) or snake_case depending on the server, so the
+ * count maps accept any key. Product declares triage_results and
+ * remediation_results as optional (serialized as null when unknown), so every
+ * member is nullable. Unknown members are kept for forward compatibility.
+ */
+export const RemediationOutcomesSchema = z
+  .object({
+    contract_version: z.string().nullable().optional(),
+    source: z.string().nullable().optional(),
+    unique_finding_count: z.number().nullable().optional(),
+    finding_counts: z.record(z.string(), z.number()).nullable().optional(),
+    triage_results: z.record(z.string(), z.number()).nullable().optional(),
+    remediation_results: z.record(z.string(), z.number()).nullable().optional()
+  })
+  .passthrough()
+
+/**
  * Schema for run summary data from Medusa/Product API.
  * Nullable fields (issue_titles, issue_titles_by_url) are accepted when null from API
  * to maintain parser resilience to Medusa contract variations.
@@ -114,7 +133,11 @@ export const RunSummarySchema = z.object({
   github_push_failure_count: z.number().optional(),
   not_attempted_count: z.number().optional(),
   outcome_breakdown: z.record(z.string(), z.number()).optional(),
-  push_outcome_breakdown: z.record(z.string(), z.number()).optional()
+  push_outcome_breakdown: z.record(z.string(), z.number()).optional(),
+  // Typed remediation outcome counts (Product RemediationOutcomeSummary,
+  // contract_version "1.0"). Declared so zod keeps the block; older servers
+  // omit it and the action falls back to the legacy counters.
+  remediation_outcomes: RemediationOutcomesSchema.nullable().optional()
 })
 
 /**

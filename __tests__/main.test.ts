@@ -21,6 +21,18 @@ import {
   finalizeRun
 } from '../__fixtures__/service'
 import store from '../src/store'
+import {
+  keycloakTypedSummary,
+  springLegacySummary,
+  springSummary
+} from '../__fixtures__/fix-results-contract'
+import { RunSummarySchema } from '../src/schemas'
+import type { RunSummary } from '../src/types'
+/** Parse a contract fixture the way finalizeRun parses compute-summary. */
+function asRunSummary(raw: Record<string, unknown>): RunSummary {
+  return RunSummarySchema.parse(raw) as RunSummary
+}
+
 // Mocks should be declared before the module being tested is imported.
 jest.unstable_mockModule('@actions/core', () => core)
 jest.unstable_mockModule('../src/file', () => ({
@@ -129,10 +141,81 @@ describe('main.ts', () => {
 
       expect(core.setOutput).toHaveBeenCalledWith('run-id', 'run-12345')
       expect(core.setOutput).toHaveBeenCalledWith('run-status', 'completed')
+      // Older servers send no run_status: the raw output mirrors run-status.
+      expect(core.setOutput).toHaveBeenCalledWith('run-status-raw', 'completed')
       expect(core.setOutput).toHaveBeenCalledWith('run-complete', 'true')
       expect(core.setOutput).toHaveBeenCalledWith(
         'dashboard-url',
         'https://dashboard.example.test/runs/run-12345'
+      )
+    })
+
+    it('keeps run-status collapsed, reports the raw server status separately and marks completed-like runs complete', async () => {
+      pollStatusUntilComplete.mockClear().mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 'completed',
+          runStatus: 'completed_with_errors',
+          processTracking: null,
+          summary: null
+        })
+      )
+
+      await run()
+
+      // Existing workflows gate on run-status == 'completed'; that must hold.
+      expect(core.setOutput).toHaveBeenCalledWith('run-status', 'completed')
+      expect(core.setOutput).not.toHaveBeenCalledWith(
+        'run-status',
+        'completed_with_errors'
+      )
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'run-status-raw',
+        'completed_with_errors'
+      )
+      expect(core.setOutput).toHaveBeenCalledWith('run-complete', 'true')
+      expect(core.setFailed).not.toHaveBeenCalled()
+    })
+
+    it('reports the raw value from the final status check after the polling limit', async () => {
+      pollStatusUntilComplete.mockClear().mockResolvedValueOnce(null)
+      getStatus.mockClear().mockResolvedValueOnce({
+        status: 'completed',
+        runStatus: 'no_vulnerabilities',
+        processTracking: null,
+        summary: null
+      })
+
+      await run()
+
+      expect(core.setOutput).toHaveBeenCalledWith('run-status', 'completed')
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'run-status-raw',
+        'no_vulnerabilities'
+      )
+      expect(core.setOutput).toHaveBeenCalledWith('run-complete', 'true')
+    })
+
+    it('fails a failed-like run and reports its raw status as not complete', async () => {
+      pollStatusUntilComplete.mockClear().mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 'failed',
+          runStatus: 'push_failed',
+          error: 'Run ended with status push_failed',
+          processTracking: null,
+          summary: null
+        })
+      )
+
+      await run()
+
+      expect(core.setOutput).toHaveBeenCalledWith('run-status', 'failed')
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'run-status-raw',
+        'push_failed'
+      )
+      expect(core.setOutput).toHaveBeenCalledWith('run-complete', 'false')
+      expect(core.setFailed).toHaveBeenCalledWith(
+        'Product run failed: Run ended with status push_failed'
       )
     })
 
@@ -712,6 +795,60 @@ describe('main.ts', () => {
         expectedPrCount: 0,
         organizationId: undefined
       })
+    })
+
+    it('uses the finalize summary when only it carries the typed outcome block', async () => {
+      // Status route without the block (gateway not yet forwarding it),
+      // compute-summary with it: the job summary must show the typed counts
+      // that finalizeRun logged, not the legacy counters.
+      pollStatusUntilComplete.mockClear().mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 'completed',
+          processTracking: null,
+          summary: springLegacySummary()
+        })
+      )
+      finalizeRun
+        .mockClear()
+        .mockImplementationOnce(() =>
+          Promise.resolve(asRunSummary(springSummary()))
+        )
+      core.summary.addTable.mockClear()
+
+      await run()
+
+      const rows = core.summary.addTable.mock.calls.flatMap(
+        (call) => call[0] as Array<Array<{ data: string }>>
+      )
+      const value = (label: string) =>
+        rows.find((row) => row[0]?.data === label)?.[1]?.data
+      expect(value('Fixed')).toBe('25')
+      expect(value('Manual review')).toBe('24')
+      expect(value('Never attempted')).toBe('21')
+      expect(value('Fix rate (of 34 true positives)')).toBe('73.5%')
+    })
+
+    it('keeps the polled summary when it already carries the typed block', async () => {
+      const polled = springSummary()
+      const finalized = keycloakTypedSummary()
+      pollStatusUntilComplete.mockClear().mockImplementationOnce(() =>
+        Promise.resolve({
+          status: 'completed',
+          processTracking: null,
+          summary: polled
+        })
+      )
+      finalizeRun
+        .mockClear()
+        .mockImplementationOnce(() => Promise.resolve(asRunSummary(finalized)))
+      core.summary.addTable.mockClear()
+
+      await run()
+
+      const rows = core.summary.addTable.mock.calls.flatMap(
+        (call) => call[0] as Array<Array<{ data: string }>>
+      )
+      expect(rows.find((row) => row[0]?.data === 'Fixed')?.[1]?.data).toBe('25')
     })
 
     it('should continue execution when finalizeRun returns null', async () => {

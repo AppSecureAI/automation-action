@@ -159,68 +159,24 @@ export function retryAfterSeconds(error: unknown): number | undefined {
   return undefined
 }
 
-function resolveRef(
-  document: Record<string, unknown>,
-  schema: unknown
-): Record<string, unknown> | undefined {
-  if (!isObject(schema)) return undefined
-  const ref = schema.$ref
-  if (typeof ref !== 'string') return schema
-  if (!ref.startsWith('#/')) return undefined
-  let current: unknown = document
-  for (const segment of ref.slice(2).split('/')) {
-    if (!isObject(current)) return undefined
-    current = current[segment.replace(/~1/g, '/').replace(/~0/g, '~')]
-  }
-  return isObject(current) ? current : undefined
-}
-
-function schemaDeclaresProperty(
-  document: Record<string, unknown>,
-  schema: unknown,
-  property: string
-): boolean {
-  const resolved = resolveRef(document, schema)
-  return isObject(resolved?.properties) && property in resolved.properties
-}
-
-function mediaSchema(content: unknown, mediaType: string): unknown {
-  if (!isObject(content)) return undefined
-  const media = content[mediaType]
-  return isObject(media) ? media.schema : undefined
-}
+/**
+ * Capability the gateway lists in `GET /version` under `api.capabilities`
+ * when its submit route honours the idempotency key: a resend with the same
+ * key returns the run the first request created instead of creating another.
+ */
+export const SUBMIT_IDEMPOTENCY_CAPABILITY = 'submit_idempotency'
 
 /**
- * True when the gateway's published OpenAPI document says its submit route
- * honours an idempotency key: the request accepts `idempotency_key` and the
- * response carries the `idempotent_replay` indicator. A server without both
- * ignores the key, so a resend after the request reached it could create a
- * second run.
+ * True when the gateway's `/version` document lists the submit idempotency
+ * capability. A gateway that does not list it may ignore the key, so a
+ * resend after the request reached it could create a second run.
  */
-export function openApiHonoursSubmitIdempotency(
-  document: unknown,
-  submitPath: string
-): boolean {
-  if (!isObject(document) || !isObject(document.paths)) return false
-  const route = document.paths[submitPath]
-  if (!isObject(route) || !isObject(route.post)) return false
-  const post = route.post
-  const formSchema = isObject(post.requestBody)
-    ? mediaSchema(post.requestBody.content, 'multipart/form-data')
-    : undefined
-  const okResponse = isObject(post.responses)
-    ? (post.responses['200'] ?? post.responses['201'])
-    : undefined
-  const responseSchema = isObject(okResponse)
-    ? mediaSchema(okResponse.content, 'application/json')
-    : undefined
+export function versionHonoursSubmitIdempotency(document: unknown): boolean {
+  if (!isObject(document) || !isObject(document.api)) return false
+  const capabilities = document.api.capabilities
   return (
-    schemaDeclaresProperty(document, formSchema, IDEMPOTENCY_KEY_FORM_FIELD) &&
-    schemaDeclaresProperty(
-      document,
-      responseSchema,
-      IDEMPOTENT_REPLAY_RESPONSE_FIELD
-    )
+    Array.isArray(capabilities) &&
+    capabilities.includes(SUBMIT_IDEMPOTENCY_CAPABILITY)
   )
 }
 

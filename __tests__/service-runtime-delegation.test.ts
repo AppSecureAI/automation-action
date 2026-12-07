@@ -26,7 +26,6 @@ const mockGetMaxVulnerabilitiesPerPr = jest.fn()
 const mockIsMaxVulnerabilitiesPerPrConfigured = jest.fn()
 const mockGetGroupingEnabled = jest.fn()
 const mockGetGroupingStrategy = jest.fn()
-const mockIsGroupingStrategyConfigured = jest.fn()
 const mockGetGroupingStage = jest.fn()
 const mockIsGroupingStageConfigured = jest.fn()
 const mockGetUpdateContext = jest.fn()
@@ -57,7 +56,6 @@ jest.unstable_mockModule('../src/input.js', () => ({
   isMaxVulnerabilitiesPerPrConfigured: mockIsMaxVulnerabilitiesPerPrConfigured,
   getGroupingEnabled: mockGetGroupingEnabled,
   getGroupingStrategy: mockGetGroupingStrategy,
-  isGroupingStrategyConfigured: mockIsGroupingStrategyConfigured,
   getGroupingStage: mockGetGroupingStage,
   isGroupingStageConfigured: mockIsGroupingStageConfigured,
   getUpdateContext: mockGetUpdateContext,
@@ -92,13 +90,31 @@ describe('service runtime delegation', () => {
     mockGetMaxVulnerabilitiesPerPr.mockReturnValue(10)
     mockIsMaxVulnerabilitiesPerPrConfigured.mockReturnValue(false)
     mockGetGroupingEnabled.mockReturnValue(false)
-    mockGetGroupingStrategy.mockReturnValue('cwe_category')
-    mockIsGroupingStrategyConfigured.mockReturnValue(false)
+    mockGetGroupingStrategy.mockReturnValue(undefined)
     mockGetGroupingStage.mockReturnValue('pre_push')
     mockIsGroupingStageConfigured.mockReturnValue(false)
     mockGetUpdateContext.mockReturnValue(false)
     mockGetPrAudience.mockReturnValue('')
     mockGetAllowMissingRepoAccess.mockReturnValue(false)
+  })
+
+  it('passes no processing mode or grouping strategy to the runtime when none is set', async () => {
+    mockGetMode.mockReturnValue(undefined)
+    mockRuntimeSubmitRun.mockResolvedValue({
+      data: { message: 'submitted', run_id: 'run-2', steps: [] }
+    })
+
+    await submitRun(Buffer.from('{}'), 'results.sarif')
+
+    const payload = mockRuntimeSubmitRun.mock.calls[0][1] as Record<
+      string,
+      unknown
+    >
+    expect(payload.processingMode).toBeUndefined()
+    expect(payload.groupingStrategy).toBeUndefined()
+    expect(core.info).toHaveBeenCalledWith(
+      'Processing mode: server default (grouped, smart)'
+    )
   })
 
   it('delegates submit transport through the common runtime with action-adapted payload', async () => {

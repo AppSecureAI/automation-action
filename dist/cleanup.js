@@ -74381,6 +74381,23 @@ object({
     source: string().optional()
 });
 /**
+ * Typed remediation outcome block carried on the run summary.
+ * Nested triage/remediation count keys arrive camelCase (truePositive,
+ * unableToFix, notScheduled) or snake_case depending on the server, so the
+ * count maps accept any key. Product declares triage_results and
+ * remediation_results as optional (serialized as null when unknown), so every
+ * member is nullable. Unknown members are kept for forward compatibility.
+ */
+const RemediationOutcomesSchema = object({
+    contract_version: string().nullable().optional(),
+    source: string().nullable().optional(),
+    unique_finding_count: number().nullable().optional(),
+    finding_counts: record(string(), number()).nullable().optional(),
+    triage_results: record(string(), number()).nullable().optional(),
+    remediation_results: record(string(), number()).nullable().optional()
+})
+    .passthrough();
+/**
  * Schema for run summary data from Medusa/Product API.
  * Nullable fields (issue_titles, issue_titles_by_url) are accepted when null from API
  * to maintain parser resilience to Medusa contract variations.
@@ -74428,7 +74445,11 @@ const RunSummarySchema = object({
     github_push_failure_count: number().optional(),
     not_attempted_count: number().optional(),
     outcome_breakdown: record(string(), number()).optional(),
-    push_outcome_breakdown: record(string(), number()).optional()
+    push_outcome_breakdown: record(string(), number()).optional(),
+    // Typed remediation outcome counts (Product RemediationOutcomeSummary,
+    // contract_version "1.0"). Declared so zod keeps the block; older servers
+    // omit it and the action falls back to the legacy counters.
+    remediation_outcomes: RemediationOutcomesSchema.nullable().optional()
 });
 /**
  * Valid values for context_updated field.
@@ -79448,6 +79469,17 @@ async function getIdToken(apiUrl) {
     return token;
 }
 
+// src/constants.ts
+const LogLabels = {
+    RUN_STATUS: 'Analysis Processing Status'};
+/**
+ * Polling configuration for status checks
+ */
+const PollingConfig = {
+    /** HTTP timeout for status endpoint calls (15 seconds) */
+    STATUS_TIMEOUT_MS: 15000
+};
+
 // src/input.ts
 /**
  * Gets an input value from environment variables or action inputs.
@@ -79471,17 +79503,6 @@ function getInputValue(name, envName, workflowEnvName) {
 function getApiUrl() {
     return getInputValue('api-url', 'INPUT_API_URL');
 }
-
-// src/constants.ts
-const LogLabels = {
-    RUN_STATUS: 'Analysis Processing Status'};
-/**
- * Polling configuration for status checks
- */
-const PollingConfig = {
-    /** HTTP timeout for status endpoint calls (15 seconds) */
-    STATUS_TIMEOUT_MS: 15000
-};
 
 // src/service.ts
 async function cancelRun(runId, organizationId, apiUrl = getApiUrl(), authToken) {

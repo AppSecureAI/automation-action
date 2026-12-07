@@ -4,9 +4,10 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 
 /*
- * Excerpts of the API gateway's published OpenAPI document: the submit route
- * and the schemas it references, generated from the gateway before and after
- * it began honouring submit idempotency keys, trimmed to a few properties.
+ * The API gateway's `GET /version` document from a release that lists the
+ * submit idempotency capability, and from the production release before it
+ * (captured on 2026-12-06, when the gateway served no capabilities and no
+ * OpenAPI document).
  */
 const FIXTURE_DIR = join(process.cwd(), '__fixtures__', 'submit-contract')
 
@@ -14,14 +15,14 @@ function readFixture(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(FIXTURE_DIR, name), 'utf-8'))
 }
 
-/** The submit contract of a gateway that honours idempotency keys. */
+/** The version document of a gateway that honours idempotency keys. */
 export function idempotentContract(): Record<string, unknown> {
-  return readFixture('openapi-idempotent.json')
+  return readFixture('version-idempotent.json')
 }
 
-/** The submit contract of a gateway released before idempotency keys. */
+/** The version document of a gateway released before it listed the capability. */
 export function preIdempotencyContract(): Record<string, unknown> {
-  return readFixture('openapi-pre-idempotency.json')
+  return readFixture('version-pre-idempotency.json')
 }
 
 /**

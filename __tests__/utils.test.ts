@@ -2,6 +2,13 @@
 
 import { jest } from '@jest/globals'
 import * as core from '../__fixtures__/core.js'
+import {
+  keycloakTypedSummary,
+  springLegacySummary,
+  springSummary,
+  springTypedRemediationOutcomes
+} from '../__fixtures__/fix-results-contract.js'
+import { RunSummarySchema } from '../src/schemas.js'
 
 jest.unstable_mockModule('@actions/core', () => core)
 
@@ -280,7 +287,7 @@ describe('utils.ts', () => {
       expect(result).toBe('No remediation attempts')
     })
 
-    it('formats remediation results with success rate', () => {
+    it('formats remediation results with the canonical fix rate', () => {
       const summary = {
         total_vulnerabilities: 100,
         true_positives: 100,
@@ -294,12 +301,20 @@ describe('utils.ts', () => {
         issue_urls: []
       }
       const result = formatRemediationResults(summary)
-      expect(result).toContain('Total Attempts: 100')
-      expect(result).toContain('Successful: 75 (75.0%)')
-      expect(result).toContain('Failed: 25')
+      expect(result).toBe(
+        [
+          '├─ Fixed: 75',
+          '├─ Validation failed: 0',
+          '├─ Manual review: 0',
+          '├─ Pull requests opened: 0',
+          '└─ Fix rate (of 100 true positives): 75.0%'
+        ].join('\n')
+      )
+      expect(result).not.toContain('Total Attempts')
+      expect(result).not.toContain('Successful:')
     })
 
-    it('handles 100% success rate', () => {
+    it('handles a 100% fix rate', () => {
       const summary = {
         total_vulnerabilities: 50,
         true_positives: 50,
@@ -313,7 +328,7 @@ describe('utils.ts', () => {
         issue_urls: []
       }
       const result = formatRemediationResults(summary)
-      expect(result).toContain('Successful: 50 (100.0%)')
+      expect(result).toContain('Fix rate (of 50 true positives): 100.0%')
     })
   })
 
@@ -599,7 +614,9 @@ describe('utils.ts', () => {
       )
       expect(core.info).toHaveBeenCalledWith('[SUMMARY]: True positives: 80')
       expect(core.info).toHaveBeenCalledWith('[SUMMARY]: False positives: 20')
-      expect(core.info).toHaveBeenCalledWith('[SUMMARY]: PRs created: 2')
+      expect(core.info).toHaveBeenCalledWith(
+        '[SUMMARY]: Pull requests opened: 2'
+      )
       expect(core.info).toHaveBeenCalledWith('[SUMMARY]: PR URLs:')
       expect(core.info).toHaveBeenCalledWith(
         '[SUMMARY]:   - https://github.com/org/repo/pull/1'
@@ -630,7 +647,9 @@ describe('utils.ts', () => {
       expect(core.info).toHaveBeenCalledWith(
         '[SUMMARY]: Total vulnerabilities: 50'
       )
-      expect(core.info).toHaveBeenCalledWith('[SUMMARY]: PRs created: 0')
+      expect(core.info).toHaveBeenCalledWith(
+        '[SUMMARY]: Pull requests opened: 0'
+      )
       expect(core.info).not.toHaveBeenCalledWith('[SUMMARY]: PR URLs:')
       expect(core.info).toHaveBeenCalledWith('[SUMMARY]: ===================')
     })
@@ -656,7 +675,9 @@ describe('utils.ts', () => {
       )
       expect(core.info).toHaveBeenCalledWith('[SUMMARY]: True positives: 0')
       expect(core.info).toHaveBeenCalledWith('[SUMMARY]: False positives: 0')
-      expect(core.info).toHaveBeenCalledWith('[SUMMARY]: PRs created: 0')
+      expect(core.info).toHaveBeenCalledWith(
+        '[SUMMARY]: Pull requests opened: 0'
+      )
     })
   })
 
@@ -888,10 +909,9 @@ describe('utils.ts', () => {
         additional_context_required_count: 3
       }
       const result = formatRemediationResults(baseSummary, remediationStatus)
-      expect(result).toContain('Total Attempts: 100')
-      expect(result).toContain('Successful: 75 (75.0%)')
-      expect(result).toContain('Need Additional Context: 3')
-      expect(result).toContain('Failed: 25')
+      expect(result).toContain('├─ Fixed: 75')
+      expect(result).toContain('├─ Fix rate (of 100 true positives): 75.0%')
+      expect(result).toContain('└─ Need Additional Context: 3')
     })
 
     it('includes all validation metrics', () => {
@@ -911,9 +931,8 @@ describe('utils.ts', () => {
 
     it('works without remediationStatus parameter', () => {
       const result = formatRemediationResults(baseSummary)
-      expect(result).toContain('Total Attempts: 100')
-      expect(result).toContain('Successful: 75 (75.0%)')
-      expect(result).toContain('Failed: 25')
+      expect(result).toContain('├─ Fixed: 75')
+      expect(result).toContain('└─ Fix rate (of 100 true positives): 75.0%')
       expect(result).not.toContain('Need Additional Context')
       expect(result).not.toContain('Issues Created:')
       expect(result).not.toContain('Functional/Quality Warnings:')
@@ -923,7 +942,7 @@ describe('utils.ts', () => {
     it('omits validation metrics when all zero', () => {
       const remediationStatus = createRemediationStatus()
       const result = formatRemediationResults(baseSummary, remediationStatus)
-      expect(result).toContain('Successful: 75 (75.0%)')
+      expect(result).toContain('└─ Fix rate (of 100 true positives): 75.0%')
       expect(result).not.toContain('Need Additional Context')
       expect(result).not.toContain('Issues Created:')
       expect(result).not.toContain('Functional/Quality Warnings:')
@@ -996,8 +1015,9 @@ describe('utils.ts', () => {
     it('works without tracking parameter', () => {
       const result = formatFinalResults(baseSummary, 'run-123', 60000)
       expect(result).toContain('Remediation Results')
-      expect(result).toContain('Successful: 70 (87.5%)')
-      expect(result).toContain('Failed: 10')
+      expect(result).toContain('│  ├─ Fixed: 70')
+      expect(result).toContain('│  └─ Fix rate (of 80 true positives): 87.5%')
+      expect(result).not.toContain('Successful:')
       expect(result).not.toContain('Need Additional Context')
     })
 
@@ -1340,6 +1360,42 @@ describe('utils.ts', () => {
       expect(rawOutput).toContain('custom_stage')
     })
 
+    it('shows the server default when grouping is on but no strategy was chosen', async () => {
+      const groupingConfig = {
+        enabled: true,
+        maxVulnerabilitiesPerPr: 10,
+        stage: 'pre_push' as const
+      }
+
+      await writeJobSummary(
+        null,
+        null,
+        'run-123',
+        60000,
+        true,
+        undefined,
+        undefined,
+        groupingConfig
+      )
+
+      const tables = JSON.stringify(
+        (core.summary.addTable as jest.Mock).mock.calls
+      )
+      expect(tables).toContain('"Strategy"},{"data":"Server default"}')
+      expect(tables).not.toContain('undefined')
+
+      const finalResults = formatFinalResults(
+        createSummary() as any,
+        'run-123',
+        60000,
+        null,
+        undefined,
+        undefined,
+        groupingConfig
+      )
+      expect(finalResults).toContain('Strategy: server default')
+    })
+
     it('renders dashboard link when dashboardUrl is provided', async () => {
       const url = 'https://portal.cloud.appsecai.io/runs/run-123'
       await writeJobSummary(null, null, 'run-123', 60000, true, undefined, url)
@@ -1559,6 +1615,129 @@ describe('utils.ts', () => {
           row[1]?.data === '6'
       )
       expect(issueRow).toBeDefined()
+    })
+  })
+
+  describe('fix results rendering (contract fixture)', () => {
+    const metricsRows = async (
+      summary: Record<string, unknown>
+    ): Promise<string[][]> => {
+      await writeJobSummary(
+        null,
+        RunSummarySchema.parse(summary),
+        'run-spring',
+        60000,
+        true
+      )
+      const tableCalls = (core.summary.addTable as jest.Mock).mock.calls
+      const metricsTable = tableCalls.find(
+        (call: unknown[]) => (call[0] as any)[0][0].data === 'Metric'
+      )
+      expect(metricsTable).toBeDefined()
+      return (metricsTable![0] as { data: string }[][]).map((row) =>
+        row.map((cell) => cell.data)
+      )
+    }
+
+    it('Key Metrics shows typed counts and drops the old success/failed rows', async () => {
+      expect(await metricsRows(springSummary())).toEqual([
+        ['Metric', 'Value'],
+        ['Total Vulnerabilities', '55'],
+        ['True Positives', '34'],
+        ['False Positives', '0'],
+        ['Fixed', '25'],
+        ['Validation failed', '6'],
+        ['Manual review', '24'],
+        ['Skipped by policy', '0'],
+        ['Never attempted', '21'],
+        ['Pull requests opened', '23'],
+        ['Fix rate (of 34 true positives)', '73.5%']
+      ])
+    })
+
+    it('Key Metrics falls back to legacy counters without typed-only rows', async () => {
+      expect(await metricsRows(springLegacySummary())).toEqual([
+        ['Metric', 'Value'],
+        ['Total Vulnerabilities', '55'],
+        ['True Positives', '34'],
+        ['False Positives', '0'],
+        ['Fixed', '23'],
+        ['Validation failed', '6'],
+        ['Manual review', '21'],
+        ['Pull requests opened', '23'],
+        ['Fix rate (of 34 true positives)', '67.6%']
+      ])
+    })
+
+    it('Key Metrics suppresses the taxonomy validation row whenever the typed block is present', async () => {
+      // The legacy counter disagrees with the typed count; only the typed
+      // count may appear.
+      const rows = await metricsRows(
+        springSummary({ validation_failure_count: 9 })
+      )
+      expect(rows).toContainEqual(['Validation failed', '6'])
+      expect(
+        rows.some((row) => row[0] === 'Remediation Validation Failures')
+      ).toBe(false)
+    })
+
+    it('Key Metrics shows Keycloak policy skips and its fix rate', async () => {
+      const rows = await metricsRows(keycloakTypedSummary())
+      expect(rows).toContainEqual(['Skipped by policy', '6'])
+      expect(rows).toContainEqual(['Pull requests opened', '5'])
+      expect(rows).toContainEqual(['Fix rate (of 31 true positives)', '22.6%'])
+      expect(rows.some((row) => row[0] === 'Never attempted')).toBe(false)
+    })
+
+    it('Key Metrics prints n/a when there are no true positives', async () => {
+      const rows = await metricsRows(
+        springSummary({
+          true_positives: 0,
+          remediation_outcomes: {
+            ...springTypedRemediationOutcomes,
+            triage_results: { truePositive: 0, falsePositive: 55 }
+          }
+        })
+      )
+      expect(rows).toContainEqual(['Fix rate (of 0 true positives)', 'n/a'])
+    })
+
+    it('Final Results console output, typed shape', () => {
+      const output = formatFinalResults(
+        RunSummarySchema.parse(springSummary()),
+        'run-spring',
+        60000
+      )
+      expect(output).toMatchSnapshot()
+      expect(output).not.toContain('Successful:')
+    })
+
+    it('Final Results console output, legacy shape', () => {
+      const output = formatFinalResults(
+        RunSummarySchema.parse(springLegacySummary()),
+        'run-spring',
+        60000
+      )
+      expect(output).toMatchSnapshot()
+      expect(output).not.toContain('Never attempted')
+    })
+
+    it('logSummary logs the rows and the fix_results JSON', () => {
+      logSummary(RunSummarySchema.parse(springSummary()))
+      expect(core.info).toHaveBeenCalledWith(
+        '[SUMMARY]: Fix results (typed outcome counts):'
+      )
+      expect(core.info).toHaveBeenCalledWith('[SUMMARY]: Fixed: 25')
+      expect(core.info).toHaveBeenCalledWith('[SUMMARY]: Never attempted: 21')
+      expect(core.info).toHaveBeenCalledWith(
+        '[SUMMARY]: Fix rate (of 34 true positives): 73.5%'
+      )
+      expect(core.info).toHaveBeenCalledWith(
+        '[SUMMARY]: fix_results={"fix_results":{"source":"typed","fixed":25,"validation_failed":6,"manual_review":24,"policy_skipped":0,"not_scheduled":21,"other":{},"prs_opened":23,"true_positives":34,"fix_rate_percent":73.5}}'
+      )
+      expect(core.info).not.toHaveBeenCalledWith(
+        expect.stringContaining('successful,')
+      )
     })
   })
 })

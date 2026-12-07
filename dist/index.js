@@ -42734,6 +42734,12 @@ const LogLabels = {
     RUN_SUMMARY: 'SUMMARY'
 };
 /**
+ * How logs describe a processing mode or grouping strategy the user left
+ * unset. The Action then omits the field and the server default applies.
+ */
+const SERVER_DEFAULT_PROCESSING_MODE_LABEL = 'server default (grouped, smart)';
+const SERVER_DEFAULT_GROUPING_STRATEGY_LABEL = 'server default (smart)';
+/**
  * AppSecAI branding constants
  */
 const APPSECAI_WEBSITE_URL = 'https://www.appsecai.io/';
@@ -42787,6 +42793,31 @@ const PollingConfig = {
     INTERVAL_CHECK_MS: 30000,
     /** Maximum number of polling attempts (720 retries × 30s = ~6 hours total) */
     MAX_RETRIES: 720};
+/**
+ * Terminal run statuses, mirroring Product READ_TERMINAL_RUN_STATUSES
+ * (current lifecycle values plus legacy values still found on older runs).
+ * The raw server value is always reported; these sets only decide whether
+ * polling stops and whether the run counts as completed or failed.
+ */
+const COMPLETED_LIKE_RUN_STATUSES = new Set([
+    'completed',
+    'completed_with_warnings',
+    'completed_with_errors',
+    'completed_but_db_error',
+    'done',
+    'succeeded',
+    'skipped',
+    'no_vulnerabilities',
+    'not_scheduled',
+    'skipped_duplicate'
+]);
+const FAILED_LIKE_RUN_STATUSES = new Set([
+    'failed',
+    'error',
+    'cancelled',
+    'canceled',
+    'push_failed'
+]);
 /**
  * ASCII art logo for console output
  */
@@ -68073,10 +68104,6 @@ const {
  * (`src/common/core/submit-idempotency.ts`); keep the two in step.
  */
 const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
-/** Request form field the server accepts as an alternative to the header. */
-const IDEMPOTENCY_KEY_FORM_FIELD = 'idempotency_key';
-/** Response field set on every submit response by a server that honours the key. */
-const IDEMPOTENT_REPLAY_RESPONSE_FIELD = 'idempotent_replay';
 /**
  * Server error codes for a key that is held by another request with the
  * same key. Resending with the same key is safe and is what the server asks
@@ -68208,57 +68235,23 @@ function retryAfterSeconds(error) {
     }
     return undefined;
 }
-function resolveRef(document, schema) {
-    if (!isObject$1(schema))
-        return undefined;
-    const ref = schema.$ref;
-    if (typeof ref !== 'string')
-        return schema;
-    if (!ref.startsWith('#/'))
-        return undefined;
-    let current = document;
-    for (const segment of ref.slice(2).split('/')) {
-        if (!isObject$1(current))
-            return undefined;
-        current = current[segment.replace(/~1/g, '/').replace(/~0/g, '~')];
-    }
-    return isObject$1(current) ? current : undefined;
-}
-function schemaDeclaresProperty(document, schema, property) {
-    const resolved = resolveRef(document, schema);
-    return isObject$1(resolved?.properties) && property in resolved.properties;
-}
-function mediaSchema(content, mediaType) {
-    if (!isObject$1(content))
-        return undefined;
-    const media = content[mediaType];
-    return isObject$1(media) ? media.schema : undefined;
-}
 /**
- * True when the gateway's published OpenAPI document says its submit route
- * honours an idempotency key: the request accepts `idempotency_key` and the
- * response carries the `idempotent_replay` indicator. A server without both
- * ignores the key, so a resend after the request reached it could create a
- * second run.
+ * Capability the gateway lists in `GET /version` under `api.capabilities`
+ * when its submit route honours the idempotency key: a resend with the same
+ * key returns the run the first request created instead of creating another.
  */
-function openApiHonoursSubmitIdempotency(document, submitPath) {
-    if (!isObject$1(document) || !isObject$1(document.paths))
+const SUBMIT_IDEMPOTENCY_CAPABILITY = 'submit_idempotency';
+/**
+ * True when the gateway's `/version` document lists the submit idempotency
+ * capability. A gateway that does not list it may ignore the key, so a
+ * resend after the request reached it could create a second run.
+ */
+function versionHonoursSubmitIdempotency(document) {
+    if (!isObject$1(document) || !isObject$1(document.api))
         return false;
-    const route = document.paths[submitPath];
-    if (!isObject$1(route) || !isObject$1(route.post))
-        return false;
-    const post = route.post;
-    const formSchema = isObject$1(post.requestBody)
-        ? mediaSchema(post.requestBody.content, 'multipart/form-data')
-        : undefined;
-    const okResponse = isObject$1(post.responses)
-        ? (post.responses['200'] ?? post.responses['201'])
-        : undefined;
-    const responseSchema = isObject$1(okResponse)
-        ? mediaSchema(okResponse.content, 'application/json')
-        : undefined;
-    return (schemaDeclaresProperty(document, formSchema, IDEMPOTENCY_KEY_FORM_FIELD) &&
-        schemaDeclaresProperty(document, responseSchema, IDEMPOTENT_REPLAY_RESPONSE_FIELD));
+    const capabilities = document.api.capabilities;
+    return (Array.isArray(capabilities) &&
+        capabilities.includes(SUBMIT_IDEMPOTENCY_CAPABILITY));
 }
 const outcomeUnknownErrors = new WeakMap();
 /** Marks an error thrown for a submit whose outcome is unknown. */
@@ -68286,8 +68279,8 @@ const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = process.env.NODE_ENV === 'test' ? 10 
  */
 const DEFAULT_SUBMIT_RETRY_AFTER_MAX_MS = 60 * 1000;
 const RUN_LIFECYCLE_PATH_PREFIX = '/api-product';
-/** Path of the gateway's published OpenAPI document. */
-const API_CONTRACT_DOCUMENT_PATH = '/openapi.json';
+/** Path of the gateway's version document, which lists its capabilities. */
+const SERVER_VERSION_PATH = '/version';
 /**
  * Retry rule for idempotent reads (status polling). A submit is not
  * retried with this rule: see `AppSecAIRuntime.submitRun`.
@@ -68334,7 +68327,9 @@ function buildSubmitFormData(inputFiles, payload) {
             formData.append('files', new Blob([inputFile.buffer]), inputFile.path);
         }
     }
-    formData.append('processing_mode', payload.processingMode);
+    if (payload.processingMode !== undefined) {
+        formData.append('processing_mode', payload.processingMode);
+    }
     formData.append('auto_create_prs', String(payload.autoCreatePrs));
     if (payload.autoRemediate !== undefined) {
         formData.append('auto_remediate', String(payload.autoRemediate));
@@ -68452,24 +68447,24 @@ class AppSecAIRuntime {
         return (await this.serverHonoursSubmitIdempotency()) ? backoffMs : undefined;
     }
     /**
-     * Whether the gateway honours submit idempotency keys, read from its
-     * published contract: the submit route accepts the key and its response
-     * carries the replay indicator. Unknown counts as no, so a submit that may
-     * have reached an older server is not resent. Only a confirmed answer is
-     * kept; a failed read is retried on the next ambiguous failure.
+     * Whether the gateway honours submit idempotency keys, read from the
+     * capabilities its `/version` document lists. Unknown counts as no, so a
+     * submit that may have reached an older server is not resent. Only a
+     * confirmed answer is kept; a failed read is retried on the next ambiguous
+     * failure.
      */
     async serverHonoursSubmitIdempotency() {
         if (this.submitIdempotencyConfirmed)
             return true;
         try {
-            const response = await this.transport.get(`${this.apiUrl}${API_CONTRACT_DOCUMENT_PATH}`, { timeout: STATUS_TIMEOUT });
-            this.submitIdempotencyConfirmed = openApiHonoursSubmitIdempotency(response.data, `${RUN_LIFECYCLE_PATH_PREFIX}/submit`);
+            const response = await this.transport.get(`${this.apiUrl}${SERVER_VERSION_PATH}`, { timeout: STATUS_TIMEOUT });
+            this.submitIdempotencyConfirmed = versionHonoursSubmitIdempotency(response.data);
             if (!this.submitIdempotencyConfirmed) {
-                coreExports.debug('The API contract does not declare submit idempotency; a submit that may have reached the server is not resent.');
+                coreExports.debug('The server does not list submit idempotency; a submit that may have reached the server is not resent.');
             }
         }
         catch (error) {
-            coreExports.debug(`Could not read the API contract (${error instanceof Error ? error.message : String(error)}); ` +
+            coreExports.debug(`Could not read the server version (${error instanceof Error ? error.message : String(error)}); ` +
                 'a submit that may have reached the server is not resent.');
         }
         return this.submitIdempotencyConfirmed;
@@ -75081,6 +75076,23 @@ const RepoAccessErrorDetailSchema = object({
     source: string().optional()
 });
 /**
+ * Typed remediation outcome block carried on the run summary.
+ * Nested triage/remediation count keys arrive camelCase (truePositive,
+ * unableToFix, notScheduled) or snake_case depending on the server, so the
+ * count maps accept any key. Product declares triage_results and
+ * remediation_results as optional (serialized as null when unknown), so every
+ * member is nullable. Unknown members are kept for forward compatibility.
+ */
+const RemediationOutcomesSchema = object({
+    contract_version: string().nullable().optional(),
+    source: string().nullable().optional(),
+    unique_finding_count: number().nullable().optional(),
+    finding_counts: record(string(), number()).nullable().optional(),
+    triage_results: record(string(), number()).nullable().optional(),
+    remediation_results: record(string(), number()).nullable().optional()
+})
+    .passthrough();
+/**
  * Schema for run summary data from Medusa/Product API.
  * Nullable fields (issue_titles, issue_titles_by_url) are accepted when null from API
  * to maintain parser resilience to Medusa contract variations.
@@ -75128,7 +75140,11 @@ const RunSummarySchema = object({
     github_push_failure_count: number().optional(),
     not_attempted_count: number().optional(),
     outcome_breakdown: record(string(), number()).optional(),
-    push_outcome_breakdown: record(string(), number()).optional()
+    push_outcome_breakdown: record(string(), number()).optional(),
+    // Typed remediation outcome counts (Product RemediationOutcomeSummary,
+    // contract_version "1.0"). Declared so zod keeps the block; older servers
+    // omit it and the action falls back to the legacy counters.
+    remediation_outcomes: RemediationOutcomesSchema.nullable().optional()
 });
 /**
  * Valid values for context_updated field.
@@ -80177,7 +80193,9 @@ const CommentModificationMode = {
  * Valid grouping strategy values for vulnerability grouping.
  * Determines how vulnerabilities are grouped together for remediation.
  *
- * - cwe_category: Group by CWE category (default)
+ * When none is set, the Action omits it and the server default (smart) applies.
+ *
+ * - cwe_category: Group by CWE category
  * - file_proximity: Group by file proximity in the codebase
  * - module: Group by code module or package
  * - smart: AI-powered smart grouping based on multiple factors
@@ -80275,8 +80293,18 @@ const LEGACY_MODE_MAP = {
     group_with_validation_consistency: ProcessingModeExternal.GROUP_CC,
     individual_without_push: ProcessingModeExternal.INDIVIDUAL
 };
+/**
+ * Returns the processing mode the user chose, or undefined when none was set.
+ *
+ * When undefined, the Action omits processing_mode from the submit request so
+ * the server default applies (grouped, smart). An unrecognised value is
+ * reported and also left to the server default.
+ */
 function getMode() {
-    const mode = getInputValue('processing-mode', 'INPUT_PROCESSING_MODE', 'PROCESSING_MODE') || ProcessingModeExternal.INDIVIDUAL_CC;
+    const mode = getInputValue('processing-mode', 'INPUT_PROCESSING_MODE', 'PROCESSING_MODE');
+    if (mode === '') {
+        return undefined;
+    }
     if (Object.values(ProcessingModeExternal).includes(mode)) {
         return mode;
     }
@@ -80286,9 +80314,9 @@ function getMode() {
         return canonical;
     }
     const allowedModes = Object.values(ProcessingModeExternal).join(', ');
-    coreExports.warning(`Warning: Provided mode "${mode}" is not valid. Using default mode "${ProcessingModeExternal.INDIVIDUAL_CC}".`);
+    coreExports.warning(`Warning: Provided mode "${mode}" is not valid. Using the ${SERVER_DEFAULT_PROCESSING_MODE_LABEL}.`);
     coreExports.warning(`Allowed modes are: ${allowedModes}`);
-    return ProcessingModeExternal.INDIVIDUAL_CC;
+    return undefined;
 }
 function getUseTriageCc() {
     const value = getInputValue('use-triage-cc', 'INPUT_USE_TRIAGE_CC', 'USE_TRIAGE_CC') ||
@@ -80433,25 +80461,24 @@ function getGroupingEnabled() {
     }
     return value === 'true';
 }
+/**
+ * Returns the grouping strategy the user chose, or undefined when none was set.
+ *
+ * When undefined, the Action omits grouping_strategy from the submit request so
+ * the server default (smart) applies. An unrecognised value is reported and
+ * also left to the server default.
+ */
 function getGroupingStrategy() {
-    const strategy = getInputValue('grouping-strategy', 'INPUT_GROUPING_STRATEGY', 'GROUPING_STRATEGY') || GroupingStrategy.CWE_CATEGORY;
+    const strategy = getInputValue('grouping-strategy', 'INPUT_GROUPING_STRATEGY', 'GROUPING_STRATEGY');
+    if (strategy === '') {
+        return undefined;
+    }
     if (!Object.values(GroupingStrategy).includes(strategy)) {
         const allowedStrategies = Object.values(GroupingStrategy).join(', ');
-        coreExports.warning(`Invalid grouping-strategy "${strategy}". Allowed values: ${allowedStrategies}. Using default: cwe_category`);
-        return GroupingStrategy.CWE_CATEGORY;
+        coreExports.warning(`Invalid grouping-strategy "${strategy}". Allowed values: ${allowedStrategies}. Using the ${SERVER_DEFAULT_GROUPING_STRATEGY_LABEL}.`);
+        return undefined;
     }
     return strategy;
-}
-function isGroupingStrategyConfigured() {
-    const workflowValue = process.env.GROUPING_STRATEGY;
-    if (workflowValue !== undefined && workflowValue !== '') {
-        return true;
-    }
-    const envValue = process.env.INPUT_GROUPING_STRATEGY;
-    if (envValue !== undefined && envValue !== '') {
-        return true;
-    }
-    return coreExports.getInput('grouping-strategy') !== '';
 }
 function getMaxVulnerabilitiesPerPr() {
     const value = getInputValue('max-vulnerabilities-per-pr', 'INPUT_MAX_VULNERABILITIES_PER_PR', 'MAX_VULNERABILITIES_PER_PR') || '10';
@@ -80574,6 +80601,167 @@ async function fetchPrTitles(urls, token) {
         coreExports.warning(`Error initializing GitHub client for title fetching: ${error}`);
     }
     return titles;
+}
+
+// src/fix-results.ts
+/** finding_counts classes shown as their own rows. */
+const HEADLINE_FINDING_CLASSES = new Set([
+    'remediation_succeeded',
+    'validation_failed',
+    'manual_review_required',
+    'policy_skipped'
+]);
+/**
+ * Major version of the typed block this action reads, as in the CLI. Minor
+ * versions only add fields, so 1.0, 1.1, ... are read as typed; another major
+ * version falls back to the legacy counters. An absent version is read as 1.
+ */
+const TYPED_CONTRACT_MAJOR = '1';
+function isSupportedContractVersion(value) {
+    if (value === undefined || value === null) {
+        return true;
+    }
+    return (typeof value === 'string' &&
+        value.trim().split('.')[0] === TYPED_CONTRACT_MAJOR);
+}
+function isCount(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+/** First finite number among `keys`, in order. */
+function readCount(source, ...keys) {
+    if (!source || typeof source !== 'object') {
+        return undefined;
+    }
+    for (const key of keys) {
+        const value = source[key];
+        if (isCount(value)) {
+            return value;
+        }
+    }
+    return undefined;
+}
+function asCountMap(value) {
+    return value && typeof value === 'object' && !Array.isArray(value)
+        ? value
+        : undefined;
+}
+function computeFixRate(fixed, truePositives) {
+    if (truePositives <= 0) {
+        return null;
+    }
+    return Math.round((fixed / truePositives) * 1000) / 10;
+}
+/**
+ * Compute the canonical fix counts from a run summary.
+ * Counts are only meaningful once the run is terminal.
+ */
+function computeFixResults(summary) {
+    const flat = (summary ?? {});
+    const prsOpened = readCount(flat, 'customer_visible_pr_count', 'pr_count') ?? 0;
+    const outcomes = asCountMap(summary?.remediation_outcomes);
+    const findingCounts = asCountMap(outcomes?.finding_counts);
+    if (outcomes &&
+        outcomes.source === 'typed' &&
+        isSupportedContractVersion(outcomes.contract_version) &&
+        findingCounts) {
+        const triage = asCountMap(outcomes.triage_results);
+        const remediation = asCountMap(outcomes.remediation_results);
+        const fixed = readCount(findingCounts, 'remediation_succeeded') ?? 0;
+        const truePositives = readCount(triage, 'truePositive', 'true_positive') ??
+            readCount(flat, 'true_positives') ??
+            0;
+        const other = {};
+        for (const [key, value] of Object.entries(findingCounts)) {
+            if (!HEADLINE_FINDING_CLASSES.has(key) && isCount(value) && value !== 0) {
+                other[key] = value;
+            }
+        }
+        return {
+            source: 'typed',
+            fixed,
+            validation_failed: readCount(findingCounts, 'validation_failed') ?? 0,
+            manual_review: readCount(findingCounts, 'manual_review_required') ?? 0,
+            policy_skipped: readCount(findingCounts, 'policy_skipped') ?? 0,
+            not_scheduled: readCount(remediation, 'notScheduled', 'not_scheduled') ?? null,
+            other,
+            prs_opened: prsOpened,
+            true_positives: truePositives,
+            fix_rate_percent: computeFixRate(fixed, truePositives)
+        };
+    }
+    const fixed = readCount(flat, 'remediation_success') ?? 0;
+    const truePositives = readCount(flat, 'true_positives') ?? 0;
+    return {
+        source: 'legacy',
+        fixed,
+        validation_failed: readCount(flat, 'remediation_validation_failed_count', 'validation_failure_count') ?? 0,
+        manual_review: readCount(flat, 'needs_manual_review_count') ?? 0,
+        policy_skipped: null,
+        not_scheduled: null,
+        other: {},
+        prs_opened: prsOpened,
+        true_positives: truePositives,
+        fix_rate_percent: computeFixRate(fixed, truePositives)
+    };
+}
+/** "73.5%" or "n/a" when there are no true positives. */
+function formatFixRate(results) {
+    return results.fix_rate_percent === null
+        ? 'n/a'
+        : `${results.fix_rate_percent.toFixed(1)}%`;
+}
+function humanizeFindingClass(key) {
+    const text = key.replace(/_/g, ' ');
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
+/**
+ * Readable label/value rows in display order. The four headline classes are
+ * always present (policy only on the typed path), other exclusive classes only
+ * when non-zero, and "Never attempted" only when the server reports it.
+ */
+function formatFixResultRows(results) {
+    const rows = [
+        { label: 'Fixed', value: String(results.fixed) },
+        { label: 'Validation failed', value: String(results.validation_failed) },
+        { label: 'Manual review', value: String(results.manual_review) }
+    ];
+    if (results.policy_skipped !== null) {
+        rows.push({
+            label: 'Skipped by policy',
+            value: String(results.policy_skipped)
+        });
+    }
+    for (const [key, value] of Object.entries(results.other)) {
+        rows.push({ label: humanizeFindingClass(key), value: String(value) });
+    }
+    if (results.not_scheduled !== null) {
+        rows.push({
+            label: 'Never attempted',
+            value: String(results.not_scheduled)
+        });
+    }
+    rows.push({
+        label: 'Pull requests opened',
+        value: String(results.prs_opened)
+    });
+    rows.push({
+        label: `Fix rate (of ${results.true_positives} true positives)`,
+        value: formatFixRate(results)
+    });
+    return rows;
+}
+/**
+ * True when there is remediation activity worth reporting: a typed outcome
+ * block, or on the legacy path any fixed, validation-failed or failed
+ * remediation, or an opened PR. A legacy run whose findings were never sent to
+ * remediation therefore shows no fix block instead of a misleading 0% fix rate.
+ */
+function hasFixResults(results, summary) {
+    return (results.source === 'typed' ||
+        results.fixed > 0 ||
+        results.validation_failed > 0 ||
+        results.prs_opened > 0 ||
+        (readCount(summary, 'remediation_failed') ?? 0) > 0);
 }
 
 // src/utils.ts
@@ -80845,6 +81033,16 @@ function formatTaxonomyItems(summary, options = {}) {
         items.push(`${taxonomy.pushFailures} GitHub push/API failures`);
     }
     return items;
+}
+/**
+ * True when the fix counts already show this validation failure count, so the
+ * taxonomy row would repeat it: always on the typed path, and on the legacy
+ * path when both read the same counter.
+ */
+function isValidationFailureCountShown(validationFailures, fixResults, fixResultsShown) {
+    return (fixResultsShown &&
+        (fixResults.source === 'typed' ||
+            validationFailures === fixResults.validation_failed));
 }
 function hasTypedNoPrReason(summary) {
     const taxonomy = getRunTaxonomy(summary);
@@ -81474,7 +81672,8 @@ async function writeJobSummary(tracking, summary, runId, durationMs, success, pr
     if (summary) {
         coreExports.summary.addHeading('Key Metrics', 3);
         const taxonomy = getRunTaxonomy(summary);
-        const customerVisiblePrCount = getCustomerVisiblePrCount(summary);
+        const fixResults = computeFixResults(summary);
+        const showFixResults = hasFixResults(fixResults, summary);
         const metricsData = [
             [
                 { data: 'Metric', header: true },
@@ -81494,7 +81693,8 @@ async function writeJobSummary(tracking, summary, runId, durationMs, success, pr
             { data: 'False Positives' },
             { data: summary.false_positives.toString() }
         ]);
-        if ((summary.needs_manual_review_count ?? 0) > 0) {
+        // With fix counts shown, their "Manual review" row carries this count.
+        if (!showFixResults && (summary.needs_manual_review_count ?? 0) > 0) {
             metricsData.push([
                 { data: 'Manual Review Required' },
                 { data: (summary.needs_manual_review_count ?? 0).toString() }
@@ -81518,16 +81718,18 @@ async function writeJobSummary(tracking, summary, runId, durationMs, success, pr
                 { data: taxonomy.duplicates.toString() }
             ]);
         }
-        // Remediation
-        if (summary.remediation_success + summary.remediation_failed > 0) {
-            metricsData.push([
-                { data: 'Remediation Success' },
-                { data: summary.remediation_success.toString() }
-            ]);
-            metricsData.push([
-                { data: 'Remediation Failed' },
-                { data: summary.remediation_failed.toString() }
-            ]);
+        // Remediation: canonical fix counts (typed block, or legacy fallback).
+        // "Manual review" replaces the old triage-only manual review row.
+        if (showFixResults) {
+            for (const row of formatFixResultRows(fixResults)) {
+                let value = row.value;
+                if (row.label === 'Pull requests opened' &&
+                    fixResults.prs_opened === 0 &&
+                    hasTypedNoPrReason(summary)) {
+                    value = `0 (${formatNoCustomerPrReason(summary).replace(/^ - /, '')})`;
+                }
+                metricsData.push([{ data: row.label }, { data: value }]);
+            }
         }
         if (taxonomy.scopeFailures > 0) {
             metricsData.push([
@@ -81535,7 +81737,8 @@ async function writeJobSummary(tracking, summary, runId, durationMs, success, pr
                 { data: taxonomy.scopeFailures.toString() }
             ]);
         }
-        if (taxonomy.validationFailures > 0) {
+        if (taxonomy.validationFailures > 0 &&
+            !isValidationFailureCountShown(taxonomy.validationFailures, fixResults, showFixResults)) {
             metricsData.push([
                 { data: 'Remediation Validation Failures' },
                 { data: taxonomy.validationFailures.toString() }
@@ -81553,16 +81756,11 @@ async function writeJobSummary(tracking, summary, runId, durationMs, success, pr
                 { data: taxonomy.pushFailures.toString() }
             ]);
         }
-        // PRs
-        if (customerVisiblePrCount > 0) {
+        // PRs: reported as "Pull requests opened" with the fix counts. Without
+        // any fix activity there are no PRs; still explain why when typed.
+        if (!showFixResults && hasTypedNoPrReason(summary)) {
             metricsData.push([
-                { data: 'Pull Requests Created' },
-                { data: customerVisiblePrCount.toString() }
-            ]);
-        }
-        else if (hasTypedNoPrReason(summary)) {
-            metricsData.push([
-                { data: 'Pull Requests Created' },
+                { data: 'Pull requests opened' },
                 { data: `0 (${formatNoCustomerPrReason(summary).replace(/^ - /, '')})` }
             ]);
         }
@@ -81698,8 +81896,10 @@ async function writeJobSummary(tracking, summary, runId, durationMs, success, pr
             [
                 { data: 'Strategy' },
                 {
-                    data: strategyDisplayNames[groupingConfig.strategy] ||
-                        groupingConfig.strategy
+                    data: groupingConfig.strategy
+                        ? strategyDisplayNames[groupingConfig.strategy] ||
+                            groupingConfig.strategy
+                        : 'Server default'
                 }
             ],
             [
@@ -81813,54 +82013,46 @@ function formatSeverityDistribution(severityBreakdown) {
     return lines.join('\n');
 }
 /**
- * Format remediation results with success/failure counts and validation metrics
+ * Format remediation results with the canonical fix counts (typed outcome
+ * block, or the legacy counters on older servers) and validation metrics.
  * @param summary The run summary with metrics
  * @param remediationStatus Optional ProcessStatus from remediation loop for detailed metrics
  */
 function formatRemediationResults(summary, remediationStatus) {
-    const total = summary.remediation_success + summary.remediation_failed;
-    if (total === 0) {
+    const fixResults = computeFixResults(summary);
+    if (!hasFixResults(fixResults, summary)) {
         return 'No remediation attempts';
     }
-    const successPercent = ((summary.remediation_success / total) * 100).toFixed(1);
-    const lines = [
-        `Total Attempts: ${total}`,
-        `├─ Successful: ${summary.remediation_success} (${successPercent}%)`
-    ];
+    const items = formatFixResultRows(fixResults).map((row) => `${row.label}: ${row.value}`);
     // Add detailed metrics from remediation status if available
     if (remediationStatus) {
         const contextCount = remediationStatus.additional_context_required_count || 0;
         const warningCount = remediationStatus.self_validation_warning_count || 0;
         const failureCount = remediationStatus.self_validation_failure_count || 0;
         const scopeFailureCount = remediationStatus.scope_validation_failure_count || 0;
-        // Only show if at least one of these counts is > 0
-        if (contextCount > 0 ||
-            warningCount > 0 ||
-            failureCount > 0 ||
-            scopeFailureCount > 0) {
-            if (contextCount > 0) {
-                lines.push(`├─ Need Additional Context: ${contextCount}`);
-            }
-            if (warningCount > 0) {
-                lines.push(`├─ Functional/Quality Warnings: ${formatFunctionalQualityWarnings(warningCount)}`);
-            }
-            if (failureCount > 0) {
-                lines.push(`├─ Skipped (Security Not Resolved): ${failureCount}`);
-            }
-            if (scopeFailureCount > 0) {
-                lines.push(`├─ Scope Validation Failures: ${scopeFailureCount}`);
-            }
+        if (contextCount > 0) {
+            items.push(`Need Additional Context: ${contextCount}`);
+        }
+        if (warningCount > 0) {
+            items.push(`Functional/Quality Warnings: ${formatFunctionalQualityWarnings(warningCount)}`);
+        }
+        if (failureCount > 0) {
+            items.push(`Skipped (Security Not Resolved): ${failureCount}`);
+        }
+        if (scopeFailureCount > 0) {
+            items.push(`Scope Validation Failures: ${scopeFailureCount}`);
         }
     }
     const taxonomy = getRunTaxonomy(summary);
     if (taxonomy.internalNonPushedAttempts > 0) {
-        lines.push(`├─ Internal Non-Pushed Attempts: ${taxonomy.internalNonPushedAttempts}`);
+        items.push(`Internal Non-Pushed Attempts: ${taxonomy.internalNonPushedAttempts}`);
     }
     if (taxonomy.pushFailures > 0) {
-        lines.push(`├─ GitHub Push/API Failures: ${taxonomy.pushFailures}`);
+        items.push(`GitHub Push/API Failures: ${taxonomy.pushFailures}`);
     }
-    lines.push(`└─ Failed: ${summary.remediation_failed}`);
-    return lines.join('\n');
+    return items
+        .map((item, index) => `${index === items.length - 1 ? '└─' : '├─'} ${item}`)
+        .join('\n');
 }
 /**
  * Format PR links (show all PRs without truncation)
@@ -81979,7 +82171,7 @@ function formatFinalResults(summary, runId, durationMs, tracking, prTitles, dash
         lines.push('│');
     }
     // Remediation Results
-    if (summary.remediation_success + summary.remediation_failed > 0) {
+    if (hasFixResults(computeFixResults(summary), summary)) {
         lines.push('├─ Remediation Results');
         const remediationStatus = tracking?.remediation_validation_loop_status;
         const remLines = formatRemediationResults(summary, remediationStatus).split('\n');
@@ -82012,7 +82204,7 @@ function formatFinalResults(summary, runId, durationMs, tracking, prTitles, dash
     // Grouping Configuration
     if (groupingConfig?.enabled) {
         lines.push('├─ Grouping Configuration');
-        lines.push(`│  Strategy: ${groupingConfig.strategy}`);
+        lines.push(`│  Strategy: ${groupingConfig.strategy ?? 'server default'}`);
         lines.push(`│  Max Vulnerabilities Per PR: ${groupingConfig.maxVulnerabilitiesPerPr}`);
         lines.push(`│  Stage: ${groupingConfig.stage}`);
     }
@@ -82047,8 +82239,13 @@ function logSummary(summary, prTitles, dashboardUrl, issueTitles) {
     if (handledErrorCount > 0) {
         coreExports.warning(`${prefixLabel}: Handled errors (admin review recommended): ${handledErrorCount}`);
     }
-    coreExports.info(`${prefixLabel}: Remediation: ${summary.remediation_success} successful, ${summary.remediation_failed} failed`);
-    coreExports.info(`${prefixLabel}: PRs created: ${getCustomerVisiblePrCount(summary)}`);
+    const fixResults = computeFixResults(summary);
+    coreExports.info(`${prefixLabel}: Fix results (${fixResults.source === 'typed' ? 'typed outcome counts' : 'legacy counters'}):`);
+    for (const row of formatFixResultRows(fixResults)) {
+        coreExports.info(`${prefixLabel}: ${row.label}: ${row.value}`);
+    }
+    // Machine-readable copy, identical in shape to the CLI's fix_results.
+    coreExports.info(`${prefixLabel}: fix_results=${JSON.stringify({ fix_results: fixResults })}`);
     for (const item of formatTaxonomyItems(summary, {
         includeExpectedTriage: true,
         includePushFailures: true
@@ -82716,6 +82913,8 @@ function shouldWarnForNonTerminalReason(reasonCode) {
 }
 function buildSubmitPayloadOptions(mode) {
     return {
+        // processing_mode and grouping_strategy are sent only when the user sets
+        // them. When omitted, the server applies its default (grouped, smart).
         processingMode: mode,
         autoCreatePrs: getAutoCreatePrs(),
         // auto_remediate is sent only when the user sets it. When omitted, the
@@ -82728,9 +82927,7 @@ function buildSubmitPayloadOptions(mode) {
         maxVulnerabilitiesPerPr: isMaxVulnerabilitiesPerPrConfigured()
             ? getMaxVulnerabilitiesPerPr()
             : undefined,
-        groupingStrategy: isGroupingStrategyConfigured()
-            ? getGroupingStrategy()
-            : undefined,
+        groupingStrategy: getGroupingStrategy(),
         groupingStage: isGroupingStageConfigured() ? getGroupingStage() : undefined,
         // allow_missing_repo_access overrides Hydra's pre-flight check that the
         // AppSecAI GitHub App can push to the target repository. When set, Hydra
@@ -82752,7 +82949,7 @@ function submitOutcomeUnknownNotice(info) {
 }
 async function submitRun(file, fileName) {
     const mode = getMode();
-    coreExports.info(`Processing mode: ${mode}`);
+    coreExports.info(`Processing mode: ${mode ?? SERVER_DEFAULT_PROCESSING_MODE_LABEL}`);
     const inputFiles = Array.isArray(file)
         ? file
         : [{ path: 'results.sarif', buffer: file }];
@@ -82913,6 +83110,10 @@ async function getStatus(id, organizationId) {
         const runStatus = parsedResponse.data.run_status;
         const canonicalRunStatus = typeof runStatus === 'string' ? normalizeStatus(runStatus) : '';
         const hasCanonicalRunStatus = canonicalRunStatus.length > 0;
+        // Raw server value, reported as-is (never the collapsed status).
+        const rawRunStatus = hasCanonicalRunStatus
+            ? runStatus.trim()
+            : undefined;
         const dashboardUrl = parsedResponse.data.dashboard_url;
         // Reason for non-terminal run states (e.g. why a run is paused). Product
         // may send `status_reason` or `pause_reason`; fall back to `description`.
@@ -82937,6 +83138,7 @@ async function getStatus(id, organizationId) {
             coreExports.error(`${prefixLabel}: Run failed - ${errorMsg}`);
             return {
                 status: 'failed',
+                runStatus: rawRunStatus,
                 reasonCode: 'RUN_FAILED',
                 diagnostic,
                 error: errorMsg,
@@ -82951,6 +83153,7 @@ async function getStatus(id, organizationId) {
                 coreExports.warning(`${prefixLabel}: ${reconciliationDiagnostic.reasonCode} - ${reconciliationDiagnostic.diagnostic}`);
                 return {
                     status: 'progress',
+                    runStatus: rawRunStatus,
                     reasonCode: reconciliationDiagnostic.reasonCode,
                     diagnostic: reconciliationDiagnostic.diagnostic,
                     processTracking,
@@ -82980,6 +83183,7 @@ async function getStatus(id, organizationId) {
             }
             return {
                 status: 'completed',
+                runStatus: rawRunStatus,
                 processTracking,
                 summary,
                 dashboard_url: dashboardUrl
@@ -82992,6 +83196,7 @@ async function getStatus(id, organizationId) {
             coreExports.warning(`${prefixLabel}: Run completed with warnings: ${reason}`);
             return {
                 status: 'completed',
+                runStatus: rawRunStatus,
                 reasonCode: 'RUN_STATUS_COMPLETED_WITH_WARNINGS',
                 diagnostic,
                 processTracking,
@@ -82999,11 +83204,13 @@ async function getStatus(id, organizationId) {
                 dashboard_url: dashboardUrl
             };
         }
-        if (canonicalRunStatus === 'cancelled') {
-            const diagnostic = 'run_status=cancelled';
+        if (canonicalRunStatus === 'cancelled' ||
+            canonicalRunStatus === 'canceled') {
+            const diagnostic = `run_status=${canonicalRunStatus}`;
             coreExports.warning(`${prefixLabel}: Run was cancelled`);
             return {
                 status: 'failed',
+                runStatus: rawRunStatus,
                 reasonCode: 'RUN_CANCELLED',
                 diagnostic,
                 error: 'Run was cancelled',
@@ -83022,9 +83229,49 @@ async function getStatus(id, organizationId) {
             coreExports.warning(`${prefixLabel}: Run paused: ${reason}`);
             return {
                 status: 'paused',
+                runStatus: rawRunStatus,
                 reasonCode: RUN_PAUSED_REASON_CODE,
                 diagnostic,
                 pauseReason: reason,
+                processTracking,
+                summary,
+                dashboard_url: dashboardUrl
+            };
+        }
+        // Remaining failed-like terminal statuses (error, push_failed).
+        if (FAILED_LIKE_RUN_STATUSES.has(canonicalRunStatus)) {
+            const errorMsg = processTracking?.overall_status?.error_message ||
+                `Run ended with status ${rawRunStatus}`;
+            coreExports.error(`${prefixLabel}: Run ended with status ${rawRunStatus}`);
+            return {
+                status: 'failed',
+                runStatus: rawRunStatus,
+                reasonCode: `RUN_STATUS_${canonicalRunStatus.toUpperCase()}`,
+                diagnostic: `run_status=${canonicalRunStatus}: ${errorMsg}`,
+                error: errorMsg,
+                processTracking,
+                summary,
+                dashboard_url: dashboardUrl
+            };
+        }
+        // Remaining completed-like terminal statuses (completed_with_errors,
+        // completed_but_db_error, done, succeeded, skipped, no_vulnerabilities,
+        // not_scheduled, skipped_duplicate). Stop polling; the summary decides
+        // what the run achieved.
+        if (COMPLETED_LIKE_RUN_STATUSES.has(canonicalRunStatus)) {
+            const message = `${prefixLabel}: Run finished with status ${rawRunStatus}`;
+            if (canonicalRunStatus === 'completed_with_errors' ||
+                canonicalRunStatus === 'completed_but_db_error') {
+                coreExports.warning(message);
+            }
+            else {
+                coreExports.info(message);
+            }
+            return {
+                status: 'completed',
+                runStatus: rawRunStatus,
+                reasonCode: `RUN_STATUS_${canonicalRunStatus.toUpperCase()}`,
+                diagnostic: `run_status=${canonicalRunStatus}`,
                 processTracking,
                 summary,
                 dashboard_url: dashboardUrl
@@ -83073,6 +83320,7 @@ async function getStatus(id, organizationId) {
         if (hasCanonicalRunStatus) {
             return {
                 status: 'progress',
+                runStatus: rawRunStatus,
                 reasonCode: `RUN_STATUS_${canonicalRunStatus.toUpperCase()}`,
                 diagnostic: `run_status=${canonicalRunStatus}`,
                 processTracking,
@@ -83446,7 +83694,7 @@ async function finalizeRun(runId, options = {}) {
 
 // Auto-generated by scripts/generate-version.js. Do not edit manually.
 // Source: package.json
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const CLIENT_VERSION = VERSION;
 const VERSION_INFO = {
     version: VERSION,
@@ -86301,7 +86549,7 @@ function logConfiguration(filePaths) {
     coreExports.startGroup('Input Configuration');
     coreExports.info(`Files: ${filePaths.join(', ')}`);
     coreExports.info(`API URL: ${getApiUrl()}`);
-    coreExports.info(`Processing Mode: ${getMode()}`);
+    coreExports.info(`Processing Mode: ${getMode() ?? SERVER_DEFAULT_PROCESSING_MODE_LABEL}`);
     coreExports.info(`Use Triage CC: ${getUseTriageCc()}`);
     coreExports.info(`Triage Method: ${getTriageMethod()}`);
     coreExports.info(`Use Remediate CC: ${getUseRemediateCc()}`);
@@ -86313,7 +86561,7 @@ function logConfiguration(filePaths) {
     const groupingEnabled = getGroupingEnabled();
     coreExports.info(`Grouping Enabled: ${groupingEnabled}`);
     if (groupingEnabled) {
-        coreExports.info(`Grouping Strategy: ${getGroupingStrategy()}`);
+        coreExports.info(`Grouping Strategy: ${getGroupingStrategy() ?? SERVER_DEFAULT_GROUPING_STRATEGY_LABEL}`);
         coreExports.info(`Max Vulnerabilities Per PR: ${getMaxVulnerabilitiesPerPr()}`);
         coreExports.info(`Grouping Stage: ${getGroupingStage()}`);
     }
@@ -86336,9 +86584,13 @@ function buildPausedMessage(reason) {
     return (`Run paused${detail} — work preserved; it will resume automatically ` +
         'when capacity returns. Track it in the AppSecAI dashboard.');
 }
-function setRunEvidenceOutputs(runId, status, dashboardUrl, complete = false) {
+function setRunEvidenceOutputs(runId, status, dashboardUrl, complete = false, rawStatus) {
     coreExports.setOutput('run-id', runId ?? '');
     coreExports.setOutput('run-status', status);
+    // Additive: the exact server run_status (for example
+    // completed_with_warnings). run-status keeps its collapsed value so
+    // existing workflow conditions such as run-status == 'completed' still hold.
+    coreExports.setOutput('run-status-raw', rawStatus || status);
     coreExports.setOutput('run-complete', complete ? 'true' : 'false');
     coreExports.setOutput('dashboard-url', dashboardUrl ?? '');
 }
@@ -86372,6 +86624,11 @@ async function run() {
     let runStillProcessingMessage = null;
     let runStillProcessingStatus = null;
     let finalRunStatusOutput = '';
+    // Whether the server run reached a completed-like terminal status.
+    let finalRunCompleted = false;
+    // Raw server run_status (for example completed_with_errors), reported in the
+    // additive run-status-raw output. run-status keeps the collapsed value.
+    let finalRunStatusRaw = null;
     try {
         filePaths = resolveInputFilePaths(file, files);
         // Display AppSecAI branding at run start
@@ -86446,6 +86703,8 @@ async function run() {
                         const finalStatus = await getRunStatus();
                         if (finalStatus.status === 'completed') {
                             finalRunStatusOutput = 'completed';
+                            finalRunStatusRaw = finalStatus.runStatus ?? null;
+                            finalRunCompleted = true;
                             if (finalStatus.processTracking) {
                                 finalProcessTracking =
                                     finalStatus.processTracking;
@@ -86459,6 +86718,7 @@ async function run() {
                         }
                         else if (finalStatus.status === 'paused') {
                             finalRunStatusOutput = 'paused';
+                            finalRunStatusRaw = finalStatus.runStatus ?? null;
                             // Run is paused (non-failure): report it clearly rather than
                             // treating the indeterminate timeout as a degraded outcome.
                             runPausedMessage = buildPausedMessage(finalStatus.pauseReason ?? finalStatus.diagnostic);
@@ -86466,12 +86726,14 @@ async function run() {
                         }
                         else if (finalStatus.status === 'failed') {
                             finalRunStatusOutput = 'failed';
+                            finalRunStatusRaw = finalStatus.runStatus ?? null;
                             productRunFailureMessage = finalStatus.error
                                 ? `Product run failed: ${finalStatus.error}`
                                 : 'Product run failed.';
                         }
                         else {
                             finalRunStatusOutput = finalStatus.status || 'processing';
+                            finalRunStatusRaw = finalStatus.runStatus ?? null;
                             runStillActiveAfterPollingLimit =
                                 finalStatus.status !== 'network_error';
                             monitoringIndeterminate = !runStillActiveAfterPollingLimit;
@@ -86528,6 +86790,8 @@ async function run() {
                 }
                 if (pollResult?.status) {
                     finalRunStatusOutput = pollResult.status;
+                    finalRunStatusRaw = pollResult.runStatus ?? null;
+                    finalRunCompleted = pollResult.status === 'completed';
                 }
                 if (pollResult?.status === 'failed') {
                     productRunFailureMessage = pollResult.error
@@ -86569,6 +86833,7 @@ async function run() {
             coreExports.notice(runStillProcessingMessage);
             coreExports.setOutput('message', runStillProcessingMessage);
             coreExports.setOutput('run-status', runStillProcessingStatus ?? 'active');
+            coreExports.setOutput('run-status-raw', finalRunStatusRaw || runStillProcessingStatus || 'active');
             coreExports.setOutput('run-complete', 'false');
             if (finalDashboardUrl) {
                 coreExports.setOutput('dashboard-url', finalDashboardUrl);
@@ -86625,12 +86890,20 @@ async function run() {
                 expectedPrCount,
                 organizationId: store.organizationId
             });
-            // Use finalize summary if we don't already have one from polling
-            if (finalizeSummary && !finalSummary) {
+            // Use finalize summary if we don't already have one from polling. Also
+            // prefer it when only it carries the typed outcome block: the status
+            // route can drop the block (older gateways) while compute-summary
+            // forwards it, and finalizeRun has already logged its typed counts, so
+            // the job summary and console must report the same numbers.
+            if (finalizeSummary &&
+                (!finalSummary ||
+                    (!finalSummary.remediation_outcomes &&
+                        finalizeSummary.remediation_outcomes))) {
                 finalSummary = finalizeSummary;
             }
             if (!finalRunStatusOutput) {
                 finalRunStatusOutput = 'completed';
+                finalRunCompleted = true;
             }
         }
         else if (store.id) {
@@ -86668,9 +86941,7 @@ async function run() {
                 ? new Map(Object.entries(finalSummary.issue_titles))
                 : undefined;
         const dashboardUrl = finalDashboardUrl ?? getDashboardUrl(getApiUrl());
-        setRunEvidenceOutputs(store.id || null, finalRunStatusOutput || (store.id ? 'unknown' : 'not_created'), store.id ? dashboardUrl : undefined, success &&
-            !runStillActiveAfterPollingLimit &&
-            finalRunStatusOutput === 'completed');
+        setRunEvidenceOutputs(store.id || null, finalRunStatusOutput || (store.id ? 'unknown' : 'not_created'), store.id ? dashboardUrl : undefined, success && !runStillActiveAfterPollingLimit && finalRunCompleted, finalRunStatusRaw);
         // Build grouping config for summary display
         const groupingEnabled = getGroupingEnabled();
         let groupingConfig;

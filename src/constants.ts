@@ -11,6 +11,14 @@ export const LogLabels = {
 export type LogLabelKey = keyof typeof LogLabels
 
 /**
+ * How logs describe a processing mode or grouping strategy the user left
+ * unset. The Action then omits the field and the server default applies.
+ */
+export const SERVER_DEFAULT_PROCESSING_MODE_LABEL =
+  'server default (grouped, smart)'
+export const SERVER_DEFAULT_GROUPING_STRATEGY_LABEL = 'server default (smart)'
+
+/**
  * AppSecAI branding constants
  */
 export const APPSECAI_WEBSITE_URL = 'https://www.appsecai.io/'
@@ -73,6 +81,33 @@ export const PollingConfig = {
   /** HTTP timeout for status endpoint calls (15 seconds) */
   STATUS_TIMEOUT_MS: 15000
 } as const
+
+/**
+ * Terminal run statuses, mirroring Product READ_TERMINAL_RUN_STATUSES
+ * (current lifecycle values plus legacy values still found on older runs).
+ * The raw server value is always reported; these sets only decide whether
+ * polling stops and whether the run counts as completed or failed.
+ */
+export const COMPLETED_LIKE_RUN_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'completed_with_warnings',
+  'completed_with_errors',
+  'completed_but_db_error',
+  'done',
+  'succeeded',
+  'skipped',
+  'no_vulnerabilities',
+  'not_scheduled',
+  'skipped_duplicate'
+])
+
+export const FAILED_LIKE_RUN_STATUSES: ReadonlySet<string> = new Set([
+  'failed',
+  'error',
+  'cancelled',
+  'canceled',
+  'push_failed'
+])
 
 /**
  * ASCII art logo for console output

@@ -12,7 +12,7 @@ const { idempotentContract, preIdempotencyContract } =
 
 const API_URL = 'https://api.appsecai.example'
 const SUBMIT_URL = `${API_URL}/api-product/submit`
-const CONTRACT_URL = `${API_URL}/openapi.json`
+const CONTRACT_URL = `${API_URL}/version`
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -70,7 +70,7 @@ const replayed = {
   }
 }
 
-/** Serves `contract` (or fails with it when it is an Error) at /openapi.json. */
+/** Serves `contract` (or fails with it when it is an Error) at /version. */
 function serveContract(contract: unknown): void {
   axios.get.mockImplementation((async (url: string) => {
     if (url !== CONTRACT_URL) throw new Error(`unexpected GET ${url}`)
@@ -151,6 +151,22 @@ describe('common core runtime', () => {
 
     expect(formData.has('auto_remediate')).toBe(false)
     expect(formData.get('auto_create_prs')).toBe('false')
+  })
+
+  it('omits processing_mode and grouping_strategy when they are not set', () => {
+    const formData = buildSubmitFormData(
+      [{ path: 'results.sarif', buffer: Buffer.from('{}') }],
+      {
+        autoCreatePrs: false,
+        createIssuesForIncompleteRemediations: false,
+        commentModificationMode: 'basic'
+      }
+    )
+
+    expect(formData.has('processing_mode')).toBe(false)
+    expect(formData.has('grouping_strategy')).toBe(false)
+    expect(formData.get('auto_create_prs')).toBe('false')
+    expect(formData.get('comment_modification_mode')).toBe('basic')
   })
 
   it('uses repeated files fields for multi-file submissions', () => {
@@ -282,6 +298,18 @@ describe('common core runtime', () => {
         expect(axios.post.mock.calls[1][1]).toBe(axios.post.mock.calls[0][1])
       }
     )
+
+    it('learns submit idempotency from /version, never from the OpenAPI document', async () => {
+      serveContract(idempotentContract())
+      answerSubmits([axiosError({ status: 502 }), replayed])
+
+      await expect(
+        newRuntime().submitRun(inputFiles, submitPayload)
+      ).resolves.toEqual(replayed)
+      expect(axios.get).toHaveBeenCalledTimes(1)
+      expect(axios.get.mock.calls[0][0]).toBe(`${API_URL}/version`)
+      expect(axios.post).toHaveBeenCalledTimes(2)
+    })
 
     it.each(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH'])(
       'resends after %s without reading the contract, since nothing was sent',

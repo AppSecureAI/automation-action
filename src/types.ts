@@ -69,7 +69,9 @@ export type CommentModificationMode =
  * Valid grouping strategy values for vulnerability grouping.
  * Determines how vulnerabilities are grouped together for remediation.
  *
- * - cwe_category: Group by CWE category (default)
+ * When none is set, the Action omits it and the server default (smart) applies.
+ *
+ * - cwe_category: Group by CWE category
  * - file_proximity: Group by file proximity in the codebase
  * - module: Group by code module or package
  * - smart: AI-powered smart grouping based on multiple factors
@@ -104,8 +106,8 @@ export type GroupingStage = (typeof GroupingStage)[keyof typeof GroupingStage]
 export interface GroupingConfig {
   /** Whether grouping is enabled */
   enabled: boolean
-  /** Strategy used for grouping vulnerabilities */
-  strategy: GroupingStrategy
+  /** Strategy used for grouping vulnerabilities; undefined means the server default */
+  strategy?: GroupingStrategy
   /** Maximum number of vulnerabilities per pull request */
   maxVulnerabilitiesPerPr: number
   /** Stage at which grouping occurs in the pipeline */
@@ -463,6 +465,29 @@ export interface RunSummary {
   outcome_breakdown?: Record<string, number>
   /** Typed push/remediation delivery outcome counts */
   push_outcome_breakdown?: Record<string, number>
+  /**
+   * Typed remediation outcome counts (Product RemediationOutcomeSummary).
+   * Absent on servers that do not forward it; readers then use the legacy
+   * counters above.
+   */
+  remediation_outcomes?: RemediationOutcomes | null
+}
+
+/**
+ * Typed remediation outcome block from the run summary (contract_version "1.0").
+ * finding_counts classes are mutually exclusive and sum to
+ * unique_finding_count. Nested triage/remediation keys may be camelCase
+ * (truePositive, unableToFix, notScheduled) or snake_case.
+ */
+export interface RemediationOutcomes {
+  contract_version?: string | null
+  /** "typed" when the counts come from the typed outcome builder */
+  source?: string | null
+  unique_finding_count?: number | null
+  finding_counts?: Record<string, number> | null
+  triage_results?: Record<string, number> | null
+  remediation_results?: Record<string, number> | null
+  [key: string]: unknown
 }
 
 /**
@@ -472,6 +497,8 @@ export interface RunSummary {
 export interface StatusResult {
   /** Processing status: 'completed', 'failed', 'paused', 'progress', or 'network_error' */
   status: string
+  /** Raw server run_status (for example completed_with_errors), when the server sent one. */
+  runStatus?: string
   /** Machine-readable reason for non-terminal, failed, or indeterminate states. */
   reasonCode?: string
   /** Human-readable diagnostic explaining the reason code. */

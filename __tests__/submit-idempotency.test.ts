@@ -7,7 +7,7 @@ jest.unstable_mockModule('axios', () => ({ default: axios }))
 
 const {
   createSubmitIdempotencyKey,
-  openApiHonoursSubmitIdempotency,
+  versionHonoursSubmitIdempotency,
   parseRetryAfterHeader,
   retryAfterSeconds,
   submitMayHaveCreatedRun,
@@ -16,7 +16,6 @@ const {
 const { idempotentContract, preIdempotencyContract } =
   await import('../__fixtures__/submit-contract.js')
 
-const SUBMIT_PATH = '/api-product/submit'
 /** The key format the server accepts. */
 const SERVER_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,199}$/
 
@@ -100,113 +99,36 @@ describe('submit idempotency helpers', () => {
     ).toBe(false)
   })
 
-  describe('reading submit idempotency support from the API contract', () => {
-    it('the contract published with submit idempotency declares it', () => {
-      expect(
-        openApiHonoursSubmitIdempotency(idempotentContract(), SUBMIT_PATH)
-      ).toBe(true)
+  describe('reading submit idempotency support from /version', () => {
+    it('a gateway that lists the capability honours the key', () => {
+      expect(versionHonoursSubmitIdempotency(idempotentContract())).toBe(true)
     })
 
-    it('the contract published before submit idempotency does not', () => {
-      expect(
-        openApiHonoursSubmitIdempotency(preIdempotencyContract(), SUBMIT_PATH)
-      ).toBe(false)
-    })
-
-    it('needs both the key field and the replay indicator', () => {
-      const withoutReplay = idempotentContract() as {
-        components: {
-          schemas: Record<string, { properties: Record<string, unknown> }>
-        }
-      }
-      delete withoutReplay.components.schemas.SubmitResponse.properties
-        .idempotent_replay
-      expect(openApiHonoursSubmitIdempotency(withoutReplay, SUBMIT_PATH)).toBe(
+    it('the production /version before the capability does not', () => {
+      expect(versionHonoursSubmitIdempotency(preIdempotencyContract())).toBe(
         false
       )
-
-      const withoutKey = idempotentContract() as typeof withoutReplay
-      delete withoutKey.components.schemas
-        .Body_submit_in_product_api_product_submit_post.properties
-        .idempotency_key
-      expect(openApiHonoursSubmitIdempotency(withoutKey, SUBMIT_PATH)).toBe(
-        false
-      )
-    })
-
-    it('reads inline schemas and a 201 response', () => {
-      const document = {
-        paths: {
-          [SUBMIT_PATH]: {
-            post: {
-              requestBody: {
-                content: {
-                  'multipart/form-data': {
-                    schema: { properties: { idempotency_key: {} } }
-                  }
-                }
-              },
-              responses: {
-                '201': {
-                  content: {
-                    'application/json': {
-                      schema: { properties: { idempotent_replay: {} } }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-      expect(openApiHonoursSubmitIdempotency(document, SUBMIT_PATH)).toBe(true)
     })
 
     it.each([
       ['null', null],
       ['an array', []],
-      ['a document without paths', { openapi: '3.1.0' }],
-      ['a document without the submit route', { paths: { '/other': {} } }],
-      ['a route without POST', { paths: { [SUBMIT_PATH]: { get: {} } } }],
+      ['a document without api', { version: '1.0.14' }],
+      ['api without capabilities', { api: { version: 'v1' } }],
       [
-        'a reference to another document',
-        {
-          paths: {
-            [SUBMIT_PATH]: {
-              post: {
-                requestBody: {
-                  content: {
-                    'multipart/form-data': {
-                      schema: { $ref: 'other.json#/Body' }
-                    }
-                  }
-                },
-                responses: {}
-              }
-            }
-          }
-        }
+        'capabilities that are not a list',
+        { api: { capabilities: 'submit_idempotency' } }
       ],
       [
-        'a reference that does not resolve',
-        {
-          paths: {
-            [SUBMIT_PATH]: {
-              post: {
-                requestBody: {
-                  content: {
-                    'multipart/form-data': {
-                      schema: { $ref: '#/components/schemas/Missing' }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+        'other capabilities only',
+        { api: { capabilities: ['something_else'] } }
+      ],
+      [
+        'a capability that only contains the name',
+        { api: { capabilities: ['submit_idempotency_v0'] } }
       ]
-    ])('%s does not declare submit idempotency', (_label, document) => {
-      expect(openApiHonoursSubmitIdempotency(document, SUBMIT_PATH)).toBe(false)
+    ])('%s does not list submit idempotency', (_label, document) => {
+      expect(versionHonoursSubmitIdempotency(document)).toBe(false)
     })
   })
 })

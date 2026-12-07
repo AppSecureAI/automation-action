@@ -9,7 +9,7 @@ import {
   isPreSendNetworkError,
   isRetryWithSameKeyError,
   markSubmitOutcomeUnknown,
-  openApiHonoursSubmitIdempotency,
+  versionHonoursSubmitIdempotency,
   retryAfterSeconds,
   submitMayHaveCreatedRun
 } from './submit-idempotency.js'
@@ -29,8 +29,8 @@ export const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS =
 export const DEFAULT_SUBMIT_RETRY_AFTER_MAX_MS = 60 * 1000
 
 const RUN_LIFECYCLE_PATH_PREFIX = '/api-product'
-/** Path of the gateway's published OpenAPI document. */
-const API_CONTRACT_DOCUMENT_PATH = '/openapi.json'
+/** Path of the gateway's version document, which lists its capabilities. */
+const SERVER_VERSION_PATH = '/version'
 
 export interface RuntimeInputFile {
   path: string
@@ -38,7 +38,8 @@ export interface RuntimeInputFile {
 }
 
 export interface SubmitPayloadOptions {
-  processingMode: string
+  /** Omitted from the form when undefined so the server default applies. */
+  processingMode?: string
   autoCreatePrs: boolean
   /** Omitted from the form when undefined so the backend resolves it. */
   autoRemediate?: boolean
@@ -46,6 +47,7 @@ export interface SubmitPayloadOptions {
   commentModificationMode: string
   prAudience?: string
   maxVulnerabilitiesPerPr?: number
+  /** Omitted from the form when undefined so the server default applies. */
   groupingStrategy?: string
   groupingStage?: string
   allowMissingRepoAccess?: boolean
@@ -158,7 +160,9 @@ export function buildSubmitFormData(
     }
   }
 
-  formData.append('processing_mode', payload.processingMode)
+  if (payload.processingMode !== undefined) {
+    formData.append('processing_mode', payload.processingMode)
+  }
   formData.append('auto_create_prs', String(payload.autoCreatePrs))
   if (payload.autoRemediate !== undefined) {
     formData.append('auto_remediate', String(payload.autoRemediate))
@@ -303,31 +307,30 @@ export class AppSecAIRuntime {
   }
 
   /**
-   * Whether the gateway honours submit idempotency keys, read from its
-   * published contract: the submit route accepts the key and its response
-   * carries the replay indicator. Unknown counts as no, so a submit that may
-   * have reached an older server is not resent. Only a confirmed answer is
-   * kept; a failed read is retried on the next ambiguous failure.
+   * Whether the gateway honours submit idempotency keys, read from the
+   * capabilities its `/version` document lists. Unknown counts as no, so a
+   * submit that may have reached an older server is not resent. Only a
+   * confirmed answer is kept; a failed read is retried on the next ambiguous
+   * failure.
    */
   private async serverHonoursSubmitIdempotency(): Promise<boolean> {
     if (this.submitIdempotencyConfirmed) return true
     try {
       const response = await this.transport.get(
-        `${this.apiUrl}${API_CONTRACT_DOCUMENT_PATH}`,
+        `${this.apiUrl}${SERVER_VERSION_PATH}`,
         { timeout: STATUS_TIMEOUT }
       )
-      this.submitIdempotencyConfirmed = openApiHonoursSubmitIdempotency(
-        response.data,
-        `${RUN_LIFECYCLE_PATH_PREFIX}/submit`
+      this.submitIdempotencyConfirmed = versionHonoursSubmitIdempotency(
+        response.data
       )
       if (!this.submitIdempotencyConfirmed) {
         core.debug(
-          'The API contract does not declare submit idempotency; a submit that may have reached the server is not resent.'
+          'The server does not list submit idempotency; a submit that may have reached the server is not resent.'
         )
       }
     } catch (error) {
       core.debug(
-        `Could not read the API contract (${error instanceof Error ? error.message : String(error)}); ` +
+        `Could not read the server version (${error instanceof Error ? error.message : String(error)}); ` +
           'a submit that may have reached the server is not resent.'
       )
     }

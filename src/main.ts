@@ -18,7 +18,13 @@ import {
   RunSummary,
   GroupingConfig
 } from './types.js'
-import { LogLabels, getConsoleBranding, PollingConfig } from './constants.js'
+import {
+  LogLabels,
+  getConsoleBranding,
+  PollingConfig,
+  SERVER_DEFAULT_GROUPING_STRATEGY_LABEL,
+  SERVER_DEFAULT_PROCESSING_MODE_LABEL
+} from './constants.js'
 import {
   getApiUrl,
   getMode,
@@ -55,7 +61,9 @@ function logConfiguration(filePaths: string[]): void {
   core.startGroup('Input Configuration')
   core.info(`Files: ${filePaths.join(', ')}`)
   core.info(`API URL: ${getApiUrl()}`)
-  core.info(`Processing Mode: ${getMode()}`)
+  core.info(
+    `Processing Mode: ${getMode() ?? SERVER_DEFAULT_PROCESSING_MODE_LABEL}`
+  )
   core.info(`Use Triage CC: ${getUseTriageCc()}`)
   core.info(`Triage Method: ${getTriageMethod()}`)
   core.info(`Use Remediate CC: ${getUseRemediateCc()}`)
@@ -67,7 +75,9 @@ function logConfiguration(filePaths: string[]): void {
   const groupingEnabled = getGroupingEnabled()
   core.info(`Grouping Enabled: ${groupingEnabled}`)
   if (groupingEnabled) {
-    core.info(`Grouping Strategy: ${getGroupingStrategy()}`)
+    core.info(
+      `Grouping Strategy: ${getGroupingStrategy() ?? SERVER_DEFAULT_GROUPING_STRATEGY_LABEL}`
+    )
     core.info(`Max Vulnerabilities Per PR: ${getMaxVulnerabilitiesPerPr()}`)
     core.info(`Grouping Stage: ${getGroupingStage()}`)
   }
@@ -98,10 +108,15 @@ function setRunEvidenceOutputs(
   runId: string | null | undefined,
   status: string,
   dashboardUrl?: string,
-  complete = false
+  complete = false,
+  rawStatus?: string | null
 ): void {
   core.setOutput('run-id', runId ?? '')
   core.setOutput('run-status', status)
+  // Additive: the exact server run_status (for example
+  // completed_with_warnings). run-status keeps its collapsed value so
+  // existing workflow conditions such as run-status == 'completed' still hold.
+  core.setOutput('run-status-raw', rawStatus || status)
   core.setOutput('run-complete', complete ? 'true' : 'false')
   core.setOutput('dashboard-url', dashboardUrl ?? '')
 }
@@ -140,6 +155,11 @@ export async function run(): Promise<void> {
   let runStillProcessingMessage: string | null = null
   let runStillProcessingStatus: string | null = null
   let finalRunStatusOutput = ''
+  // Whether the server run reached a completed-like terminal status.
+  let finalRunCompleted = false
+  // Raw server run_status (for example completed_with_errors), reported in the
+  // additive run-status-raw output. run-status keeps the collapsed value.
+  let finalRunStatusRaw: string | null = null
 
   try {
     filePaths = resolveInputFilePaths(file, files)
@@ -231,6 +251,8 @@ export async function run(): Promise<void> {
             const finalStatus = await getRunStatus()
             if (finalStatus.status === 'completed') {
               finalRunStatusOutput = 'completed'
+              finalRunStatusRaw = finalStatus.runStatus ?? null
+              finalRunCompleted = true
               if (finalStatus.processTracking) {
                 finalProcessTracking =
                   finalStatus.processTracking as RunProcessTracking
@@ -243,6 +265,7 @@ export async function run(): Promise<void> {
               }
             } else if (finalStatus.status === 'paused') {
               finalRunStatusOutput = 'paused'
+              finalRunStatusRaw = finalStatus.runStatus ?? null
               // Run is paused (non-failure): report it clearly rather than
               // treating the indeterminate timeout as a degraded outcome.
               runPausedMessage = buildPausedMessage(
@@ -251,11 +274,13 @@ export async function run(): Promise<void> {
               runStillActiveAfterPollingLimit = true
             } else if (finalStatus.status === 'failed') {
               finalRunStatusOutput = 'failed'
+              finalRunStatusRaw = finalStatus.runStatus ?? null
               productRunFailureMessage = finalStatus.error
                 ? `Product run failed: ${finalStatus.error}`
                 : 'Product run failed.'
             } else {
               finalRunStatusOutput = finalStatus.status || 'processing'
+              finalRunStatusRaw = finalStatus.runStatus ?? null
               runStillActiveAfterPollingLimit =
                 finalStatus.status !== 'network_error'
               monitoringIndeterminate = !runStillActiveAfterPollingLimit
@@ -316,6 +341,8 @@ export async function run(): Promise<void> {
         }
         if (pollResult?.status) {
           finalRunStatusOutput = pollResult.status
+          finalRunStatusRaw = pollResult.runStatus ?? null
+          finalRunCompleted = pollResult.status === 'completed'
         }
         if (pollResult?.status === 'failed') {
           productRunFailureMessage = pollResult.error
@@ -361,6 +388,10 @@ export async function run(): Promise<void> {
       core.notice(runStillProcessingMessage)
       core.setOutput('message', runStillProcessingMessage)
       core.setOutput('run-status', runStillProcessingStatus ?? 'active')
+      core.setOutput(
+        'run-status-raw',
+        finalRunStatusRaw || runStillProcessingStatus || 'active'
+      )
       core.setOutput('run-complete', 'false')
       if (finalDashboardUrl) {
         core.setOutput('dashboard-url', finalDashboardUrl)
@@ -419,12 +450,22 @@ export async function run(): Promise<void> {
         organizationId: store.organizationId
       })
 
-      // Use finalize summary if we don't already have one from polling
-      if (finalizeSummary && !finalSummary) {
+      // Use finalize summary if we don't already have one from polling. Also
+      // prefer it when only it carries the typed outcome block: the status
+      // route can drop the block (older gateways) while compute-summary
+      // forwards it, and finalizeRun has already logged its typed counts, so
+      // the job summary and console must report the same numbers.
+      if (
+        finalizeSummary &&
+        (!finalSummary ||
+          (!finalSummary.remediation_outcomes &&
+            finalizeSummary.remediation_outcomes))
+      ) {
         finalSummary = finalizeSummary
       }
       if (!finalRunStatusOutput) {
         finalRunStatusOutput = 'completed'
+        finalRunCompleted = true
       }
     } else if (store.id) {
       core.warning(
@@ -470,9 +511,8 @@ export async function run(): Promise<void> {
       store.id || null,
       finalRunStatusOutput || (store.id ? 'unknown' : 'not_created'),
       store.id ? dashboardUrl : undefined,
-      success &&
-        !runStillActiveAfterPollingLimit &&
-        finalRunStatusOutput === 'completed'
+      success && !runStillActiveAfterPollingLimit && finalRunCompleted,
+      finalRunStatusRaw
     )
 
     // Build grouping config for summary display

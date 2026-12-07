@@ -31,7 +31,6 @@ import {
   getGroupingStrategy,
   getMaxVulnerabilitiesPerPr,
   isGroupingStageConfigured,
-  isGroupingStrategyConfigured,
   isMaxVulnerabilitiesPerPrConfigured,
   getPrAudience,
   getGroupingEnabled,
@@ -57,7 +56,10 @@ import {
   SUPPORT_EMAIL,
   APP_INSTALL_URL,
   PollingConfig,
-  REPO_ACCESS_MISSING_CODE
+  REPO_ACCESS_MISSING_CODE,
+  COMPLETED_LIKE_RUN_STATUSES,
+  FAILED_LIKE_RUN_STATUSES,
+  SERVER_DEFAULT_PROCESSING_MODE_LABEL
 } from './constants.js'
 
 /**
@@ -826,8 +828,12 @@ function shouldWarnForNonTerminalReason(
   return !NORMAL_ACTIVE_RUN_STATUS_REASON_CODES.has(reasonCode)
 }
 
-function buildSubmitPayloadOptions(mode: string): SubmitPayloadOptions {
+function buildSubmitPayloadOptions(
+  mode: string | undefined
+): SubmitPayloadOptions {
   return {
+    // processing_mode and grouping_strategy are sent only when the user sets
+    // them. When omitted, the server applies its default (grouped, smart).
     processingMode: mode,
     autoCreatePrs: getAutoCreatePrs(),
     // auto_remediate is sent only when the user sets it. When omitted, the
@@ -841,9 +847,7 @@ function buildSubmitPayloadOptions(mode: string): SubmitPayloadOptions {
     maxVulnerabilitiesPerPr: isMaxVulnerabilitiesPerPrConfigured()
       ? getMaxVulnerabilitiesPerPr()
       : undefined,
-    groupingStrategy: isGroupingStrategyConfigured()
-      ? getGroupingStrategy()
-      : undefined,
+    groupingStrategy: getGroupingStrategy(),
     groupingStage: isGroupingStageConfigured() ? getGroupingStage() : undefined,
     // allow_missing_repo_access overrides Hydra's pre-flight check that the
     // AppSecAI GitHub App can push to the target repository. When set, Hydra
@@ -875,7 +879,7 @@ export async function submitRun(
 ): Promise<SubmitRunOutput> {
   const mode = getMode()
 
-  core.info(`Processing mode: ${mode}`)
+  core.info(`Processing mode: ${mode ?? SERVER_DEFAULT_PROCESSING_MODE_LABEL}`)
 
   const inputFiles = Array.isArray(file)
     ? file
@@ -1104,6 +1108,10 @@ export async function getStatus(
       const canonicalRunStatus =
         typeof runStatus === 'string' ? normalizeStatus(runStatus) : ''
       const hasCanonicalRunStatus = canonicalRunStatus.length > 0
+      // Raw server value, reported as-is (never the collapsed status).
+      const rawRunStatus = hasCanonicalRunStatus
+        ? (runStatus as string).trim()
+        : undefined
       const dashboardUrl = parsedResponse.data.dashboard_url
       // Reason for non-terminal run states (e.g. why a run is paused). Product
       // may send `status_reason` or `pause_reason`; fall back to `description`.
@@ -1138,6 +1146,7 @@ export async function getStatus(
         core.error(`${prefixLabel}: Run failed - ${errorMsg}`)
         return {
           status: 'failed',
+          runStatus: rawRunStatus,
           reasonCode: 'RUN_FAILED',
           diagnostic,
           error: errorMsg,
@@ -1156,6 +1165,7 @@ export async function getStatus(
           )
           return {
             status: 'progress',
+            runStatus: rawRunStatus,
             reasonCode: reconciliationDiagnostic.reasonCode,
             diagnostic: reconciliationDiagnostic.diagnostic,
             processTracking,
@@ -1192,6 +1202,7 @@ export async function getStatus(
         }
         return {
           status: 'completed',
+          runStatus: rawRunStatus,
           processTracking,
           summary,
           dashboard_url: dashboardUrl
@@ -1206,6 +1217,7 @@ export async function getStatus(
         core.warning(`${prefixLabel}: Run completed with warnings: ${reason}`)
         return {
           status: 'completed',
+          runStatus: rawRunStatus,
           reasonCode: 'RUN_STATUS_COMPLETED_WITH_WARNINGS',
           diagnostic,
           processTracking,
@@ -1214,11 +1226,15 @@ export async function getStatus(
         }
       }
 
-      if (canonicalRunStatus === 'cancelled') {
-        const diagnostic = 'run_status=cancelled'
+      if (
+        canonicalRunStatus === 'cancelled' ||
+        canonicalRunStatus === 'canceled'
+      ) {
+        const diagnostic = `run_status=${canonicalRunStatus}`
         core.warning(`${prefixLabel}: Run was cancelled`)
         return {
           status: 'failed',
+          runStatus: rawRunStatus,
           reasonCode: 'RUN_CANCELLED',
           diagnostic,
           error: 'Run was cancelled',
@@ -1238,9 +1254,53 @@ export async function getStatus(
         core.warning(`${prefixLabel}: Run paused: ${reason}`)
         return {
           status: 'paused',
+          runStatus: rawRunStatus,
           reasonCode: RUN_PAUSED_REASON_CODE,
           diagnostic,
           pauseReason: reason,
+          processTracking,
+          summary,
+          dashboard_url: dashboardUrl
+        }
+      }
+
+      // Remaining failed-like terminal statuses (error, push_failed).
+      if (FAILED_LIKE_RUN_STATUSES.has(canonicalRunStatus)) {
+        const errorMsg =
+          processTracking?.overall_status?.error_message ||
+          `Run ended with status ${rawRunStatus}`
+        core.error(`${prefixLabel}: Run ended with status ${rawRunStatus}`)
+        return {
+          status: 'failed',
+          runStatus: rawRunStatus,
+          reasonCode: `RUN_STATUS_${canonicalRunStatus.toUpperCase()}`,
+          diagnostic: `run_status=${canonicalRunStatus}: ${errorMsg}`,
+          error: errorMsg,
+          processTracking,
+          summary,
+          dashboard_url: dashboardUrl
+        }
+      }
+
+      // Remaining completed-like terminal statuses (completed_with_errors,
+      // completed_but_db_error, done, succeeded, skipped, no_vulnerabilities,
+      // not_scheduled, skipped_duplicate). Stop polling; the summary decides
+      // what the run achieved.
+      if (COMPLETED_LIKE_RUN_STATUSES.has(canonicalRunStatus)) {
+        const message = `${prefixLabel}: Run finished with status ${rawRunStatus}`
+        if (
+          canonicalRunStatus === 'completed_with_errors' ||
+          canonicalRunStatus === 'completed_but_db_error'
+        ) {
+          core.warning(message)
+        } else {
+          core.info(message)
+        }
+        return {
+          status: 'completed',
+          runStatus: rawRunStatus,
+          reasonCode: `RUN_STATUS_${canonicalRunStatus.toUpperCase()}`,
+          diagnostic: `run_status=${canonicalRunStatus}`,
           processTracking,
           summary,
           dashboard_url: dashboardUrl
@@ -1305,6 +1365,7 @@ export async function getStatus(
       if (hasCanonicalRunStatus) {
         return {
           status: 'progress',
+          runStatus: rawRunStatus,
           reasonCode: `RUN_STATUS_${canonicalRunStatus.toUpperCase()}`,
           diagnostic: `run_status=${canonicalRunStatus}`,
           processTracking,

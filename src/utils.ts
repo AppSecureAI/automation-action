@@ -16,6 +16,12 @@ import {
   TroubleshootingGuidance
 } from './constants.js'
 import { parsePrUrl } from './titles.js'
+import {
+  computeFixResults,
+  formatFixResultRows,
+  hasFixResults,
+  type FixResults
+} from './fix-results.js'
 import type { GroupingConfig } from './types.js'
 
 type LegacyProcessTrackingField = Exclude<
@@ -433,6 +439,23 @@ function formatTaxonomyItems(
     items.push(`${taxonomy.pushFailures} GitHub push/API failures`)
   }
   return items
+}
+
+/**
+ * True when the fix counts already show this validation failure count, so the
+ * taxonomy row would repeat it: always on the typed path, and on the legacy
+ * path when both read the same counter.
+ */
+function isValidationFailureCountShown(
+  validationFailures: number,
+  fixResults: FixResults,
+  fixResultsShown: boolean
+): boolean {
+  return (
+    fixResultsShown &&
+    (fixResults.source === 'typed' ||
+      validationFailures === fixResults.validation_failed)
+  )
 }
 
 function hasTypedNoPrReason(summary?: Partial<RunSummary> | null): boolean {
@@ -1217,7 +1240,8 @@ export async function writeJobSummary(
   if (summary) {
     core.summary.addHeading('Key Metrics', 3)
     const taxonomy = getRunTaxonomy(summary)
-    const customerVisiblePrCount = getCustomerVisiblePrCount(summary)
+    const fixResults = computeFixResults(summary)
+    const showFixResults = hasFixResults(fixResults, summary)
 
     const metricsData: Array<Array<{ data: string; header?: boolean }>> = [
       [
@@ -1239,7 +1263,8 @@ export async function writeJobSummary(
       { data: 'False Positives' },
       { data: summary.false_positives.toString() }
     ])
-    if ((summary.needs_manual_review_count ?? 0) > 0) {
+    // With fix counts shown, their "Manual review" row carries this count.
+    if (!showFixResults && (summary.needs_manual_review_count ?? 0) > 0) {
       metricsData.push([
         { data: 'Manual Review Required' },
         { data: (summary.needs_manual_review_count ?? 0).toString() }
@@ -1264,16 +1289,20 @@ export async function writeJobSummary(
       ])
     }
 
-    // Remediation
-    if (summary.remediation_success + summary.remediation_failed > 0) {
-      metricsData.push([
-        { data: 'Remediation Success' },
-        { data: summary.remediation_success.toString() }
-      ])
-      metricsData.push([
-        { data: 'Remediation Failed' },
-        { data: summary.remediation_failed.toString() }
-      ])
+    // Remediation: canonical fix counts (typed block, or legacy fallback).
+    // "Manual review" replaces the old triage-only manual review row.
+    if (showFixResults) {
+      for (const row of formatFixResultRows(fixResults)) {
+        let value = row.value
+        if (
+          row.label === 'Pull requests opened' &&
+          fixResults.prs_opened === 0 &&
+          hasTypedNoPrReason(summary)
+        ) {
+          value = `0 (${formatNoCustomerPrReason(summary).replace(/^ - /, '')})`
+        }
+        metricsData.push([{ data: row.label }, { data: value }])
+      }
     }
     if (taxonomy.scopeFailures > 0) {
       metricsData.push([
@@ -1281,7 +1310,14 @@ export async function writeJobSummary(
         { data: taxonomy.scopeFailures.toString() }
       ])
     }
-    if (taxonomy.validationFailures > 0) {
+    if (
+      taxonomy.validationFailures > 0 &&
+      !isValidationFailureCountShown(
+        taxonomy.validationFailures,
+        fixResults,
+        showFixResults
+      )
+    ) {
       metricsData.push([
         { data: 'Remediation Validation Failures' },
         { data: taxonomy.validationFailures.toString() }
@@ -1300,15 +1336,11 @@ export async function writeJobSummary(
       ])
     }
 
-    // PRs
-    if (customerVisiblePrCount > 0) {
+    // PRs: reported as "Pull requests opened" with the fix counts. Without
+    // any fix activity there are no PRs; still explain why when typed.
+    if (!showFixResults && hasTypedNoPrReason(summary)) {
       metricsData.push([
-        { data: 'Pull Requests Created' },
-        { data: customerVisiblePrCount.toString() }
-      ])
-    } else if (hasTypedNoPrReason(summary)) {
-      metricsData.push([
-        { data: 'Pull Requests Created' },
+        { data: 'Pull requests opened' },
         { data: `0 (${formatNoCustomerPrReason(summary).replace(/^ - /, '')})` }
       ])
     }
@@ -1463,9 +1495,10 @@ export async function writeJobSummary(
       [
         { data: 'Strategy' },
         {
-          data:
-            strategyDisplayNames[groupingConfig.strategy] ||
-            groupingConfig.strategy
+          data: groupingConfig.strategy
+            ? strategyDisplayNames[groupingConfig.strategy] ||
+              groupingConfig.strategy
+            : 'Server default'
         }
       ],
       [
@@ -1601,7 +1634,8 @@ export function formatSeverityDistribution(
 }
 
 /**
- * Format remediation results with success/failure counts and validation metrics
+ * Format remediation results with the canonical fix counts (typed outcome
+ * block, or the legacy counters on older servers) and validation metrics.
  * @param summary The run summary with metrics
  * @param remediationStatus Optional ProcessStatus from remediation loop for detailed metrics
  */
@@ -1609,19 +1643,14 @@ export function formatRemediationResults(
   summary: RunSummary,
   remediationStatus?: ProcessStatus
 ): string {
-  const total = summary.remediation_success + summary.remediation_failed
-  if (total === 0) {
+  const fixResults = computeFixResults(summary)
+  if (!hasFixResults(fixResults, summary)) {
     return 'No remediation attempts'
   }
 
-  const successPercent = ((summary.remediation_success / total) * 100).toFixed(
-    1
+  const items: string[] = formatFixResultRows(fixResults).map(
+    (row) => `${row.label}: ${row.value}`
   )
-
-  const lines: string[] = [
-    `Total Attempts: ${total}`,
-    `├─ Successful: ${summary.remediation_success} (${successPercent}%)`
-  ]
 
   // Add detailed metrics from remediation status if available
   if (remediationStatus) {
@@ -1632,45 +1661,37 @@ export function formatRemediationResults(
     const scopeFailureCount =
       remediationStatus.scope_validation_failure_count || 0
 
-    // Only show if at least one of these counts is > 0
-    if (
-      contextCount > 0 ||
-      warningCount > 0 ||
-      failureCount > 0 ||
-      scopeFailureCount > 0
-    ) {
-      if (contextCount > 0) {
-        lines.push(`├─ Need Additional Context: ${contextCount}`)
-      }
-      if (warningCount > 0) {
-        lines.push(
-          `├─ Functional/Quality Warnings: ${formatFunctionalQualityWarnings(
-            warningCount
-          )}`
-        )
-      }
-      if (failureCount > 0) {
-        lines.push(`├─ Skipped (Security Not Resolved): ${failureCount}`)
-      }
-      if (scopeFailureCount > 0) {
-        lines.push(`├─ Scope Validation Failures: ${scopeFailureCount}`)
-      }
+    if (contextCount > 0) {
+      items.push(`Need Additional Context: ${contextCount}`)
+    }
+    if (warningCount > 0) {
+      items.push(
+        `Functional/Quality Warnings: ${formatFunctionalQualityWarnings(
+          warningCount
+        )}`
+      )
+    }
+    if (failureCount > 0) {
+      items.push(`Skipped (Security Not Resolved): ${failureCount}`)
+    }
+    if (scopeFailureCount > 0) {
+      items.push(`Scope Validation Failures: ${scopeFailureCount}`)
     }
   }
 
   const taxonomy = getRunTaxonomy(summary)
   if (taxonomy.internalNonPushedAttempts > 0) {
-    lines.push(
-      `├─ Internal Non-Pushed Attempts: ${taxonomy.internalNonPushedAttempts}`
+    items.push(
+      `Internal Non-Pushed Attempts: ${taxonomy.internalNonPushedAttempts}`
     )
   }
   if (taxonomy.pushFailures > 0) {
-    lines.push(`├─ GitHub Push/API Failures: ${taxonomy.pushFailures}`)
+    items.push(`GitHub Push/API Failures: ${taxonomy.pushFailures}`)
   }
 
-  lines.push(`└─ Failed: ${summary.remediation_failed}`)
-
-  return lines.join('\n')
+  return items
+    .map((item, index) => `${index === items.length - 1 ? '└─' : '├─'} ${item}`)
+    .join('\n')
 }
 
 /**
@@ -1828,7 +1849,7 @@ export function formatFinalResults(
   }
 
   // Remediation Results
-  if (summary.remediation_success + summary.remediation_failed > 0) {
+  if (hasFixResults(computeFixResults(summary), summary)) {
     lines.push('├─ Remediation Results')
     const remediationStatus = tracking?.remediation_validation_loop_status
     const remLines = formatRemediationResults(summary, remediationStatus).split(
@@ -1872,7 +1893,7 @@ export function formatFinalResults(
   // Grouping Configuration
   if (groupingConfig?.enabled) {
     lines.push('├─ Grouping Configuration')
-    lines.push(`│  Strategy: ${groupingConfig.strategy}`)
+    lines.push(`│  Strategy: ${groupingConfig.strategy ?? 'server default'}`)
     lines.push(
       `│  Max Vulnerabilities Per PR: ${groupingConfig.maxVulnerabilitiesPerPr}`
     )
@@ -1924,11 +1945,16 @@ export function logSummary(
       `${prefixLabel}: Handled errors (admin review recommended): ${handledErrorCount}`
     )
   }
+  const fixResults = computeFixResults(summary)
   core.info(
-    `${prefixLabel}: Remediation: ${summary.remediation_success} successful, ${summary.remediation_failed} failed`
+    `${prefixLabel}: Fix results (${fixResults.source === 'typed' ? 'typed outcome counts' : 'legacy counters'}):`
   )
+  for (const row of formatFixResultRows(fixResults)) {
+    core.info(`${prefixLabel}: ${row.label}: ${row.value}`)
+  }
+  // Machine-readable copy, identical in shape to the CLI's fix_results.
   core.info(
-    `${prefixLabel}: PRs created: ${getCustomerVisiblePrCount(summary)}`
+    `${prefixLabel}: fix_results=${JSON.stringify({ fix_results: fixResults })}`
   )
   for (const item of formatTaxonomyItems(summary, {
     includeExpectedTriage: true,

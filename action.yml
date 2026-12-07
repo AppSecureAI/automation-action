@@ -34,9 +34,9 @@ inputs:
   processing-mode:
     description:
       Product processing mode. Supported values are individual, individual_cc,
-      and group_cc.
+      and group_cc. Leave unset to use the server default (grouped, smart).
     required: false
-    default: individual_cc
+    default: ''
 
   auto-remediate:
     description:
@@ -83,11 +83,18 @@ outputs:
   run-id:
     description: AppSecAI run ID created by this action, when available
   run-status:
-    description: Final observed AppSecAI run status or not_created
+    description:
+      Final observed AppSecAI run status (completed, failed, paused, or a
+      non-terminal status), or not_created
+  run-status-raw:
+    description:
+      Final AppSecAI run status exactly as the server reports it (for example
+      completed_with_warnings or push_failed); same as run-status when the
+      server sent no run status
   run-complete:
     description:
-      Whether the AppSecAI run reached a completed terminal state during this
-      action
+      Whether the AppSecAI run reached a completed terminal state (any
+      completed-like status) during this action
   dashboard-url:
     description: AppSecAI dashboard URL for the run, when available
   context-updated:

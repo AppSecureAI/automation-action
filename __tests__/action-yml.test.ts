@@ -130,6 +130,23 @@ describe('action.yml', () => {
     expect(inputSource).toContain("'PROCESSING_MODE'")
   })
 
+  it('leaves processing-mode unset by default so the server default applies', () => {
+    const actionYaml = fs.readFileSync(
+      path.join(process.cwd(), 'action.yml'),
+      'utf8'
+    )
+    const block = actionYaml.slice(
+      actionYaml.indexOf('  processing-mode:'),
+      actionYaml.indexOf('  auto-remediate:')
+    )
+
+    expect(block).toMatch(/^\s+default: ''$/m)
+    expect(block).not.toContain('default: individual_cc')
+    expect(block.replace(/\s+/g, ' ')).toContain(
+      'server default (grouped, smart)'
+    )
+  })
+
   it('does not expose or accept the internal experiment control', () => {
     const actionYaml = fs.readFileSync(
       path.join(process.cwd(), 'action.yml'),
